@@ -1,9 +1,13 @@
 """Two bounded event-diagnostic files with a stable Windows byte lock."""
 from contextlib import contextmanager
 from datetime import datetime, timezone
+import errno
 import json
-import msvcrt
 import os
+if os.name == "nt":
+    import msvcrt
+else:
+    import fcntl
 import time
 
 from .capture_fence import windows_lock_busy
@@ -19,10 +23,14 @@ def locked(path):
         while True:
             lock.seek(0)
             try:
-                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+                if os.name == "nt":
+                    msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
                 break
             except OSError as exc:
-                if not windows_lock_busy(exc) or time.monotonic() >= deadline:
+                busy = windows_lock_busy(exc) if os.name == "nt" else exc.errno in (errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK)
+                if not busy or time.monotonic() >= deadline:
                     raise
                 time.sleep(0.005)
         yield
@@ -52,6 +60,9 @@ def retained(path):
         return data
 
     with path.with_suffix(".lock").open("rb") as lock:
-        msvcrt.locking(lock.fileno(), msvcrt.LK_NBRLCK, 1)
+        if os.name == "nt":
+            msvcrt.locking(lock.fileno(), msvcrt.LK_NBRLCK, 1)
+        else:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_SH | fcntl.LOCK_NB)
         older = path.with_suffix(".log.1")
         return (read_part(older) if older.exists() else b"") + read_part(path)

@@ -470,11 +470,14 @@ def test_pinned_readme_is_allowed_and_a_changed_one_is_refused(tmp_path, monkeyp
 
 
 def test_linked_directory_in_the_snapshot_is_refused(tmp_path, monkeypatch):
-    import _winapi
     outside = tmp_path / "outside"
     outside.mkdir()
     snap, rec = _ready(tmp_path, monkeypatch, _complete_files())
-    _winapi.CreateJunction(str(outside), os.path.join(snap, "extra"))
+    if os.name == "nt":
+        import _winapi
+        _winapi.CreateJunction(str(outside), os.path.join(snap, "extra"))
+    else:
+        os.symlink(str(outside), os.path.join(snap, "extra"))
     with pytest.raises(RuntimeError, match="holds a link"):
         embed.CPUEmbed()._load()
     assert rec == []
