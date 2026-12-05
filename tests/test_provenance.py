@@ -90,7 +90,7 @@ def test_account_filter_narrows(vault, monkeypatch):
     _stamp(vault, "codex-a", "Nova", "codex")
     _stamp(vault, "claude-b", "Atlas", "claude-code")
     monkeypatch.setattr(Vault, "query_episodic",
-                        lambda self, q, k=20: [_hit(a, "codex-a"),
+                        lambda self, q, k=20, **scope: [_hit(a, "codex-a"),
                                                _hit(b, "claude-b")])
     assert retrieve.fetch_pack("x", vault=vault)["count"] == 2      # no filter
     pack = retrieve.fetch_pack("x", vault=vault, account="nova")    # case-insensitive

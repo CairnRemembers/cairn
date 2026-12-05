@@ -452,6 +452,7 @@ def test_upgrade_seeds_dirty_for_preexisting_overlapped_vault(tmp_path, monkeypa
     v.conn.execute("UPDATE nodes SET map_x = 0.0, map_y = 0.0")
     # Simulate a pre-generation-model vault: no built_rev/dirty_rev ever written.
     v.conn.execute("DELETE FROM atlas_meta WHERE k IN ('dirty_rev','built_rev')")
+    v.conn.execute("PRAGMA user_version=0")  # pre-versioned upgrade fixture
     v.conn.commit()
     ax, ay, _ = _centroid(v, "AcctA"); bx, by, _ = _centroid(v, "AcctB")
     assert math.hypot(ax - bx, ay - by) == 0            # galaxies OVERLAP before upgrade
@@ -475,6 +476,7 @@ def test_upgrade_does_not_seed_single_galaxy_vault(tmp_path, monkeypatch):
     _seed_session(v, "solo", "Solo"); _seed_nodes(v, "solo", 5, "s")
     compute_atlas(v)
     v.conn.execute("DELETE FROM atlas_meta WHERE k IN ('dirty_rev','built_rev')")
+    v.conn.execute("PRAGMA user_version=0")  # pre-versioned upgrade fixture
     v.conn.commit()
     v.conn.close()
     v2 = Vault(db_path=db)
@@ -505,6 +507,7 @@ def test_migrate_refreshes_both_atlas_triggers(tmp_path, monkeypatch):
             INSERT INTO atlas_meta(k, v) VALUES ('stale', 1) ON CONFLICT(k) DO UPDATE SET v = 1;
         END;
     """)
+    v.conn.execute("PRAGMA user_version=0")  # pre-versioned upgrade fixture
     v.conn.commit()
     v.conn.close()
     v2 = Vault(db_path=db)                              # _migrate must refresh BOTH bodies

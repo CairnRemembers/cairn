@@ -27,13 +27,25 @@ def iso(tmp_path, monkeypatch):
     monkeypatch.setattr(vaultmod, "VAULT_ROOT", tmp_path)
 
 
-def _run_hook(tmp_path, monkeypatch, agent_text):
+def test_unexpected_stop_error_exits_zero_without_echoing_payload(tmp_path, monkeypatch, capsys):
+    def fail(*args):
+        raise RuntimeError("fixture-private-text")
+    monkeypatch.setattr(turn_hook, "_sweep", fail)
+    with pytest.raises(SystemExit) as exit_status:
+        _run_hook_input(tmp_path, monkeypatch, "test")
+        turn_hook.main()
+    assert exit_status.value.code == 0
+    error = capsys.readouterr().err
+    assert "unexpected Stop error" in error and "fixture-private-text" not in error
+
+
+def _run_hook_input(tmp_path, monkeypatch, agent_text):
     transcript = tmp_path / "transcript.jsonl"
     entries = [
-        {"type": "user", "uuid": "u1",
+        {"type": "user", "uuid": "00000000-0000-4000-8000-007500000001",
          "message": {"role": "user",
                      "content": "please refactor the whole capture layer"}},
-        {"type": "assistant", "uuid": "a1",
+        {"type": "assistant", "uuid": "00000000-0000-4000-8000-006100000001",
          "message": {"role": "assistant", "model": "claude-test",
                      "content": [{"type": "text", "text": agent_text}],
                      "usage": {"input_tokens": 11, "output_tokens": 22}}},
@@ -42,6 +54,10 @@ def _run_hook(tmp_path, monkeypatch, agent_text):
                           encoding="utf-8")
     payload = {"session_id": "s-hooktest", "transcript_path": str(transcript)}
     monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload)))
+
+
+def _run_hook(tmp_path, monkeypatch, agent_text):
+    _run_hook_input(tmp_path, monkeypatch, agent_text)
     try:
         turn_hook.main()
     except SystemExit:

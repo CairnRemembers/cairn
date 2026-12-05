@@ -138,19 +138,25 @@ def resolve_project_tag(cwd: Optional[str] = None) -> Optional[str]:
 
 def write_turn(
     text: str,
-    speaker: str = "agent",         # "agent" or "user"
+    speaker: str = "agent",         # "agent", "user" or "system"
     session: Optional[str] = None,
     vault: Optional[Vault] = None,
     model: str = "unknown",
     truncate: int = 2000,
     usage: Optional[dict] = None,   # transcript token usage (set on agent turns)
     tool_calls: Optional[list] = None,  # 5a: tools fired this turn (agent turns)
+    extra_tags: Optional[list] = None,  # provenance, e.g. ["peer-message", "from:<id>"]
+    timestamp: Optional[str] = None,    # ISO time the turn happened (transcript); default now
+    importance: Optional[int] = None,   # explicit low rank for separated source context
+    *, _verified_tool_ids=None,
 ) -> MicroNode:
     """
     Write a conversation turn to the vault.
 
-    speaker="user"  → what the user said, their intent, their meaning
-    speaker="agent" → what the agent responded, its reasoning, its conclusions
+    speaker="user"   → what the user said, their intent, their meaning
+    speaker="agent"  → what the agent responded, its reasoning, its conclusions
+    speaker="system" → arrived on the user channel but no human typed it (another
+                       agent's message); `model` names the sender, never "human"
 
     The text is truncated to `truncate` chars for the query field.
     output_preview holds up to PREVIEW_CAP chars; a longer turn carries its
@@ -180,8 +186,19 @@ def write_turn(
     proj = resolve_project_tag()
     if proj and proj not in tags:
         tags.append(proj)
+    for t in extra_tags or ():
+        if isinstance(t, str) and t and t not in tags:
+            tags.append(t)
 
+    when = {"timestamp": timestamp} if timestamp else {}
+    stored_calls = tool_calls
+    write_options = {}
+    if _verified_tool_ids:
+        stored_calls = [dict(call, tool_use_id=None) if call.get('id_binding') == 'bound'
+                        else call for call in tool_calls]
+        write_options['_verified_tool_ids'] = _verified_tool_ids
     node = v.write(MicroNode(
+        **when,
         session        = sess,
         kind           = "conversation_turn",
         query          = summary,
@@ -189,15 +206,16 @@ def write_turn(
         episodic_full  = text if len(text) > PREVIEW_CAP else None,  # lossless tail
         parent         = parent,
         speaker        = speaker,
-        model          = model if speaker == "agent" else "human",
+        model          = "human" if speaker == "user" else model,
         agent_role     = "worker",
         tags           = tags,
         tokens_in          = (usage or {}).get("input_tokens"),
         tokens_out         = (usage or {}).get("output_tokens"),
         tokens_cache_read  = (usage or {}).get("cache_read_input_tokens"),
         tokens_cache_write = (usage or {}).get("cache_creation_input_tokens"),
-        tool_calls         = json.dumps(tool_calls, ensure_ascii=False) if tool_calls else None,
-    ))
+        tool_calls         = json.dumps(stored_calls, ensure_ascii=False) if stored_calls else None,
+        importance         = importance,
+    ), **write_options)
 
     # update last_node for chaining
     state = Path.home() / ".cairn" / "last_node.txt"
@@ -237,7 +255,7 @@ def write_stamp(
 
     if model == "unknown":
         model = (os.environ.get("CAIRN_MODEL") or
-                 os.environ.get("CLAUDE_MODEL") or "unknown")
+                 os.environ.get("CLAUDE_MODEL") or "cairn-hook")
 
     parts = [f"session intent: {intent}"]
     if carried_forward:
@@ -289,7 +307,7 @@ def extract_compress_summary(
 
     if model == "unknown":
         model = (os.environ.get("CAIRN_MODEL") or
-                 os.environ.get("CLAUDE_MODEL") or "unknown")
+                 os.environ.get("CLAUDE_MODEL") or "claude-hook")
 
     # Claude Code PreCompact event may contain summary in various fields
     summary = (event.get("summary") or

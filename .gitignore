@@ -32,3 +32,19 @@ CAIRN_V2*
 *.patch
 scripts/seed_test_data.py
 scripts/backfill_knowledge.py
+
+# Old local backup copies, moved out of the repo by P-GHCLEAN-1 (2026-10-28). Never commit.
+*.bak-*
+_pre-*-backup-*/
+
+# Local credentials and configuration-store state (examples contain placeholders only).
+.env
+.env.*
+!.env.example
+*.sqlite3
+*.sqlite3-shm
+*.sqlite3-wal
+*.sqlite3-journal
+*.db-journal
+*.ade/
+backups/

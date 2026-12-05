@@ -182,14 +182,17 @@ class TestRetrieve:
                       "output_preview": "x" * 400} for i, n in enumerate(nodes)]
         monkeypatch.setattr(Vault, "query_episodic", lambda self, q, k=20: fake_hits)
         pack = retrieve.fetch_pack("anything", vault=vault, budget_tokens=150)
-        assert pack["count"] == 6
-        verbatim = [r for r in pack["results"] if r["text"]]
-        gist_only = [r for r in pack["results"] if not r["text"]]
-        assert verbatim and gist_only     # budget forced a split
-        # receipts written for everything shown
-        n_receipts = vault.conn.execute(
-            "SELECT COUNT(*) c FROM attention_ledger").fetchone()["c"]
-        assert n_receipts >= 6
+        # The complete rendered evidence view, including metadata, shares one cap.
+        rendered = retrieve.render_pack(pack)
+        assert len(rendered.encode("utf-8")) <= 150 * 4
+        assert pack["rendered_bytes"] == len(rendered.encode("utf-8"))
+        assert 0 < pack["count"] <= 6
+        shown = {r["id"] for group in ("results", "corrections", "linked") for r in pack[group]}
+        shown.update(pack.get("context_source_ids", []))
+        ledger = {r["node_id"] for r in vault.conn.execute("SELECT node_id FROM attention_ledger")}
+        assert ledger == shown
+        for nid in ledger:
+            assert nid in rendered
 
     def test_drift_prefers_cross_community(self, vault, monkeypatch):
         from cairn import retrieve

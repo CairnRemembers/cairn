@@ -260,6 +260,8 @@ class _Index:
     call — never cached across writes, since a new node can change any family's shape."""
 
     def __init__(self, vault):
+        from cairn.project_review import reviews
+        self.review_states = reviews(vault)
         self.nodes = []
         # Tags, kinds, sessions, timestamps — nothing else. No node text is read: P2 is
         # `entity:` cotags only, so there is no domain/path/URL scan to feed (§6).
@@ -646,10 +648,13 @@ def _standalone_gate(fam, idx: _Index, p1_slugs, key):
         return {"disposition": "STANDALONE candidate (keep Emerging)", "parent": None,
                 "band": "medium", "gate": "S1.6", "stage": 1,
                 "reason": "positive project evidence: " + "; ".join(evidence)}
+    reviewed = idx.review_states.get(key)
+    review_text = ("reviewed: " + reviewed['outcome'] + " (" + reviewed['reviewed_at'] + ")"
+                   if reviewed else "not run")
     return {"disposition": "needs semantic review", "parent": None, "band": None,
             "gate": "S2", "stage": 2,
             "reason": "no positive project evidence (P1 registry=no, P2 independent "
-                      "entities=no, P3 strong cluster=no, P4 semantic review=not run)"}
+                      "entities=no, P3 strong cluster=no, P4 semantic review=" + review_text + ")"}
 
 
 # ---------------------------------------------------------------- presentation (§10)
@@ -679,7 +684,7 @@ def _collapse_cards(res: dict, fams: dict) -> list:
     return sorted(cards.values(), key=lambda c: -c["n"])
 
 
-def triage_data(vault) -> dict:
+def triage_data(vault, *, index=None) -> dict:
     """Classify every emerging tag-family. Read-only: returns a payload, writes nothing.
 
     {"cards": [{tag, members, disposition, parent, band, gate, stage, reason, n}, ...],
@@ -687,7 +692,7 @@ def triage_data(vault) -> dict:
 
     `emerging` counts ONLY Stage-1 standalone candidates and Stage-1 strong new-project
     clusters. Stage 2 is excluded from it by design."""
-    idx = _Index(vault)
+    idx = index if index is not None else _Index(vault)
     fams = _families(idx)
     p1_slugs = _p1_slugs(vault)
 

@@ -47,13 +47,13 @@ def extract_query(tool_name: str, tool_input: dict) -> str | None:
         "Glob":      lambda i: i.get("pattern"),
         "Edit":      lambda i: i.get("file_path"),
         "Write":     lambda i: i.get("file_path"),
-        "Bash":      lambda i: (i.get("description") or i.get("command") or "")[:200],
+        "Bash":      lambda i: (i.get("description") or i.get("command") or ""),
         "WebSearch": lambda i: i.get("query"),
         "WebFetch":  lambda i: i.get("url"),
     }
     fn = extractors.get(tool_name)
-    result = fn(tool_input) if fn else str(tool_input)[:200]
-    return str(result)[:500] if result else None
+    result = fn(tool_input) if fn else str(tool_input)
+    return str(result) if result else None
 
 
 def extract_result_count(tool_name: str, tool_result) -> int | None:
@@ -103,6 +103,112 @@ def _model_from_transcript(tpath: str | None) -> str | None:
     return None
 
 
+def skip_tool(name):
+    return name in _SKIP_TOOLS or "cairn" in name.lower()
+
+
+def tool_record(event):
+    """Build display metadata and redacted evidence without writing any state."""
+    tool_name = event.get("tool_name", "unknown")
+    from cairn.tool_evidence import ABSENT, observation
+    fields, clean_input, clean_output = observation(event)
+    tool_input = {} if clean_input is ABSENT else clean_input
+    display_event = dict(event)
+    if clean_output is not ABSENT:
+        display_event['tool_response'] = clean_output
+    latency_ms  = event.get("duration_ms") or event.get("latency_ms")
+
+    # 5a: the turn node carries the model (turn_hook reads the REAL model from
+    # the transcript at Stop). A buffered tool record needs no per-call model —
+    # one less thing to get wrong, and the explosion of model-tagged tool_call
+    # nodes is exactly what this rework removes.
+
+    helper_failed = False
+    try:
+        from cairn.tool_preview import preview_from_event, bounded_text, SCRUB_WINDOW, PREVIEW_CHARS
+        if clean_output is ABSENT:
+            preview_status, result_text = fields['output']['reason'], None
+        else:
+            preview_status, result_text = preview_from_event(display_event)
+    except Exception:
+        helper_failed = True
+        SCRUB_WINDOW, PREVIEW_CHARS = 8192, 500
+        preview_status, result_text = 'error', ''
+        bounded_text = lambda text, limit: '' if isinstance(text, str) else None
+    result_text = result_text or ""
+    query = (extract_query(tool_name, tool_input if isinstance(tool_input, dict) else {})
+             if clean_input is not ABSENT else None)
+    query_status = "ok" if query else "empty"
+    if helper_failed:
+        query, query_status = None, 'helper_unavailable'
+    # Do not hand a chopped secret to the scrubber. Oversized fields are
+    # explicitly suppressed whole; stored limits are applied AFTER scrubbing.
+    if query and len(query) > SCRUB_WINDOW:
+        query = None
+        query_status = "oversize"
+    query_limit = 200 if tool_name == "Bash" or tool_name not in {
+        "Grep", "Read", "Glob", "Edit", "Write", "WebSearch", "WebFetch"
+    } else 500
+    result_count = (extract_result_count(tool_name, result_text)
+                    if preview_status in ('ok', 'empty') else None)
+
+    # ── secret redaction — THE safety gate. The vault is append-only: a
+    # credential captured here lives forever (void hides, never deletes).
+    # Scrub query + result BEFORE the node is built. Opt-out only via
+    # CAIRN_NO_REDACT=1 for users who knowingly want raw capture.
+    if os.environ.get("CAIRN_NO_REDACT") != "1":
+        try:
+            from cairn.redact import scrub
+            result_text = scrub(result_text)
+            query       = scrub(query)
+        except Exception:
+            # redaction must never crash capture; but if it can't run, fail
+            # CLOSED on BOTH fields rather than leak — the query can carry a
+            # secret too (a pasted token), so suppress it as well.
+            result_text = "[capture suppressed — redactor unavailable]"
+            query       = "[capture suppressed — redactor unavailable]"
+            preview_status = query_status = "redactor_unavailable"
+            fields['input'] = {'version': 1, 'status': 'withheld', 'reason': 'redaction_error'}
+            fields['output'] = fields['input'].copy()
+            clean_output = ABSENT
+
+    preview_truncated = len(result_text) > PREVIEW_CHARS
+    query_truncated = bool(query and len(query) > query_limit)
+    result_text = bounded_text(result_text, PREVIEW_CHARS)
+    query = bounded_text(query, query_limit)
+    output = fields['output']
+    if clean_output is not ABSENT:
+        if (isinstance(clean_output, str) and preview_status in ('ok', 'empty')
+                and (result_text or '') == clean_output):
+            output['status'] = 'full'
+            output['encoding'] = 'text'
+        elif result_text and preview_status == 'ok':
+            output['status'] = 'partial'
+            if not isinstance(clean_output, str) and not preview_truncated:
+                try:
+                    from cairn.tool_evidence import canonical
+                    if canonical(json.loads(result_text)) == canonical(clean_output):
+                        output.update(status='full', encoding='json')
+                except ValueError:
+                    pass
+        else:
+            output['reason'] = preview_status
+
+    return {
+        **fields,
+        "tool":         tool_name,
+        "query":        query,
+        "preview":      result_text if result_text.strip() else None,
+        "preview_status": preview_status,
+        "query_status": query_status,
+        "preview_truncated": preview_truncated,
+        "query_truncated": query_truncated,
+        "result_count": result_count,
+        "latency_ms":   int(latency_ms) if latency_ms is not None else None,
+        "ts":           event.get("timestamp") or _now_iso(),
+    }
+
+
 def main():
     try:
         raw = sys.stdin.read()
@@ -124,45 +230,10 @@ def main():
     tool_name   = event.get("tool_name", "unknown")
 
     # ── skip bookkeeping / meta tools — noise, not project reasoning ──────────
-    if tool_name in _SKIP_TOOLS or "cairn" in tool_name.lower():
+    if skip_tool(tool_name):
         sys.exit(0)
 
-    tool_input  = event.get("tool_input", {})
-    tool_result = event.get("tool_result", {})
-    latency_ms  = event.get("duration_ms") or event.get("latency_ms")
-
-    # 5a: the turn node carries the model (turn_hook reads the REAL model from
-    # the transcript at Stop). A buffered tool record needs no per-call model —
-    # one less thing to get wrong, and the explosion of model-tagged tool_call
-    # nodes is exactly what this rework removes.
-
-    # stringify result for preview
-    if isinstance(tool_result, dict):
-        result_text = (tool_result.get("output") or
-                       tool_result.get("content") or
-                       json.dumps(tool_result))[:500]
-    else:
-        result_text = str(tool_result)[:500]
-
-    query        = extract_query(tool_name, tool_input if isinstance(tool_input, dict) else {})
-    result_count = extract_result_count(tool_name, result_text)
-
-    # ── secret redaction — THE safety gate. The vault is append-only: a
-    # credential captured here lives forever (void hides, never deletes).
-    # Scrub query + result BEFORE the node is built. Opt-out only via
-    # CAIRN_NO_REDACT=1 for users who knowingly want raw capture.
-    if os.environ.get("CAIRN_NO_REDACT") != "1":
-        try:
-            from cairn.redact import scrub
-            result_text = scrub(result_text)
-            query       = scrub(query)
-        except Exception:
-            # redaction must never crash capture; but if it can't run, fail
-            # CLOSED on BOTH fields rather than leak — the query can carry a
-            # secret too (a pasted token), so suppress it as well.
-            result_text = "[capture suppressed — redactor unavailable]"
-            query       = "[capture suppressed — redactor unavailable]"
-
+    record = tool_record(event)
     # ── 5a: buffer the call instead of minting a node ────────────────────────
     # APPEND a one-line record to ~/.cairn/pending_tools/<session>.jsonl. No
     # node → no explosion. turn_hook.py drains this at Stop and bakes the list
@@ -173,14 +244,7 @@ def main():
     cairn_dir.mkdir(parents=True, exist_ok=True)
 
     from cairn.pending import append as _buffer_append
-    _buffer_append(session_id, {
-        "tool":         tool_name,
-        "query":        query,
-        "preview":      result_text if result_text.strip() else None,
-        "result_count": result_count,
-        "latency_ms":   int(latency_ms) if latency_ms is not None else None,
-        "ts":           event.get("timestamp") or _now_iso(),
-    })
+    _buffer_append(session_id, record)
 
     # expose session ID so CLI (cairn note, cairn status, etc.) uses the same session
     # this is the single source of truth — CLI reads last_session.txt
@@ -189,8 +253,8 @@ def main():
     # ── active injection: surface relevant past context when triggers fire ──
     try:
         from cairn.inject import run_inject
-        _lat = int(latency_ms) if latency_ms is not None else None
-        run_inject(tool_name, query, result_count, _lat, session_id)
+        _lat = record["latency_ms"]
+        run_inject(tool_name, record["query"], record["result_count"], _lat, session_id)
     except Exception:
         pass  # never block Claude Code on injection errors
 

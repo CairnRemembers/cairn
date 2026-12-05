@@ -14,6 +14,9 @@ from typing import Optional
 VAULT_ROOT = Path.home() / ".cairn"
 DB_PATH    = VAULT_ROOT / "cairn.db"
 
+# Bump whenever schema, guards, or one-time backfills change. Set only after success.
+SCHEMA_VERSION = 1
+
 PHI_INV_SQ = 0.3819660112501051  # 1/phi^2 — fractional golden angle
 
 # Live author identity — your handle from ~/.cairn/me.json, stamped on the SESSION
@@ -287,6 +290,38 @@ _STATUS_OPENERS = frozenset({
 })
 
 
+# Routing header lines of agent-to-agent relay notes (WORK:/NOTIFY: messages and
+# the CAIRN_RELAY_V0_6 envelope). They say who/where, not what, so a gist built
+# from them is unreadable ("WORK: Cairn Bug Repair FROM: Codex248 …").
+_RELAY_HEADER_LINE = re.compile(
+    r"^\s*(WORK|FROM|TO|CC|PROTOCOL|MARKER|TURN|ROUND|LEG|ARMED|SILENCE_MEANS|"
+    r"RETURN_REQUIRED|REPLY_TO|STATUS|NOTIFY|NEEDS_REPLY|WAKE_CLASS|REPORT_MARKER|"
+    r"AUTHORITY|LOCAL_REPORT)\s*:")
+# Unlisted envelope fields (HANDOFF_TOKEN:, SILENCE_MEANS: …) are ALL-CAPS keys
+# with an underscore; plain body words like "WARNING:" have none and are kept.
+_ENVELOPE_KEY_LINE = re.compile(r"^\s*[A-Z][A-Z0-9]*_[A-Z0-9_]+\s*:")
+
+
+def _strip_relay_headers(text: str) -> str:
+    """Drop leading relay routing lines (and a ---END_CONTROL--- / --- divider)
+    when a note STARTS with a WORK:/NOTIFY:/PROTOCOL: header. Any other note is
+    returned unchanged; if nothing but headers remains, the original is kept."""
+    if not re.match(r"\s*(WORK|NOTIFY|PROTOCOL)\s*:", text or ""):
+        return text
+    # A V0.6 envelope says exactly where its control block ends.
+    if "---END_CONTROL---" in text:
+        body = text.split("---END_CONTROL---", 1)[1].strip()
+        return body or text
+    lines = text.splitlines()
+    i = 0
+    while i < len(lines) and (not lines[i].strip() or _RELAY_HEADER_LINE.match(lines[i])
+                              or _ENVELOPE_KEY_LINE.match(lines[i])
+                              or lines[i].strip() == "---"):
+        i += 1
+    body = "\n".join(lines[i:]).strip()
+    return body or text
+
+
 def _gist_from_text(text: str) -> str:
     """
     Fuzzy-trace gist (Brainerd & Reyna): a ~12-word distillation stored
@@ -301,7 +336,7 @@ def _gist_from_text(text: str) -> str:
     sentence instead — otherwise the gist would just read "Done". Compile-time
     refinement can overwrite later.
     """
-    src = (text or "").replace("\n", " ").strip()
+    src = _strip_relay_headers(text or "").replace("\n", " ").strip()
     if not src:
         return ""
 
@@ -311,11 +346,18 @@ def _gist_from_text(text: str) -> str:
         """(head, remainder) split at the first sentence boundary under 90
         chars, using the ORIGINAL separator priority (list order, break on the
         first hit — NOT earliest position), so non-status text cuts exactly as
-        before. remainder is '' when no boundary fires."""
+        before. remainder is '' when no boundary fires.
+        A dash/bar split whose head is a bare title ("CAIRN AUDIT — 1605 open
+        items…") is skipped so the gist keeps the substance after the title;
+        status openers ("On it — …") still split so they can be peeled."""
         for sep in seps:
             i = s.find(sep)
             if 0 < i < 90:
-                return s[:i], s[i + len(sep):].lstrip()
+                head = s[:i]
+                if (sep in (" — ", " | ") and len(head.split()) < 4
+                        and head.strip(" .,!?—-:;|").lower() not in _STATUS_OPENERS):
+                    continue
+                return head, s[i + len(sep):].lstrip()
         return s, ""
 
     # Peel leading status/ack fragments until substantive text — but never
@@ -435,9 +477,9 @@ CREATE INDEX IF NOT EXISTS idx_edges_dst ON edges(dst);
 -- The attention ledger: a write-through receipt for EVERY memory surfaced to
 -- any model through any channel (hook push, MCP/CLI fetch pull, drift).
 -- Written at the moment of showing — survives crashed sessions, unlike
--- in-RAM counters. compile marks `cited` when a shown node's text appears in
--- the session's compiled output: shown-but-never-cited at middle positions
--- gets front-loaded next time; cited-from-the-dead-zone proves strength.
+-- in-RAM counters. The legacy `cited` flag includes hook term-overlap proxy
+-- outcomes; it is not proof of actual model use. Compiler inclusion is recorded
+-- separately in node_use_events and does not mark an exposure cited.
 CREATE TABLE IF NOT EXISTS attention_ledger (
     id       INTEGER PRIMARY KEY AUTOINCREMENT,
     node_id  TEXT NOT NULL,
@@ -451,6 +493,17 @@ CREATE TABLE IF NOT EXISTS attention_ledger (
 );
 CREATE INDEX IF NOT EXISTS idx_ledger_node  ON attention_ledger(node_id);
 CREATE INDEX IF NOT EXISTS idx_ledger_shown ON attention_ledger(shown_at);
+
+-- Detector receipts, not assertions that a model used a memory. Empty on
+-- upgrade: historical inclusion/overlap cannot be inferred retrospectively.
+CREATE TABLE IF NOT EXISTS node_use_events (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    node_id       TEXT NOT NULL,
+    session       TEXT NOT NULL,
+    evidence_type TEXT NOT NULL,
+    observed_at   TEXT NOT NULL,
+    UNIQUE(node_id, session, evidence_type)
+);
 
 -- derived-atlas bookkeeping (key/value): 'ringR' galaxy ring radius; 'rev' a
 -- monotonic revision so an open dashboard notices coordinate-only rebuilds; and a
@@ -514,51 +567,233 @@ BEGIN
         ON CONFLICT(k) DO UPDATE SET v = v + 1;
 END;
 
-CREATE TRIGGER IF NOT EXISTS immutable_nodes
-BEFORE UPDATE ON nodes
-WHEN NOT (
-    -- allowed: status transition to void (one-way, content unchanged)
-    (OLD.status != 'void' AND NEW.status = 'void'
-     AND NEW.id = OLD.id AND NEW.kind = OLD.kind
-     AND NEW.flagged = OLD.flagged)
-    OR
-    -- allowed: flag transition 0->1 (one-way, content and status unchanged)
-    (NEW.flagged = 1 AND OLD.flagged = 0
-     AND NEW.id = OLD.id AND NEW.status = OLD.status
-     AND NEW.kind = OLD.kind)
-    OR
-    -- allowed: embedding update only (NULL -> non-NULL)
-    (NEW.id = OLD.id AND NEW.status = OLD.status
-     AND NEW.flagged = OLD.flagged AND NEW.kind = OLD.kind
-     AND NEW.query = OLD.query AND NEW.model = OLD.model
-     AND NEW.speaker = OLD.speaker AND NEW.memory_tier = OLD.memory_tier
-     AND OLD.embedding IS NULL AND NEW.embedding IS NOT NULL)
-    OR
-    -- allowed: memory_tier change (promote/demote)
-    (NEW.id = OLD.id AND NEW.status = OLD.status
-     AND NEW.flagged = OLD.flagged AND NEW.kind = OLD.kind
-     AND NEW.query = OLD.query AND NEW.model = OLD.model
-     AND NEW.speaker = OLD.speaker
-     AND NEW.memory_tier != OLD.memory_tier
-     AND NEW.embedding IS OLD.embedding)
-    OR
-    -- allowed: scheduling metadata updates (importance, stability_days, last_injected)
-    -- These are query-routing and recall-scheduling signals, not episodic content.
-    -- Protects all content fields. Allows any scheduling field to change.
-    -- This branch covers: importance backfill, FSRS stability updates, tier-aware
-    -- last_injected timestamps — all of which are derived, not authored.
-    (NEW.id = OLD.id AND NEW.status = OLD.status
-     AND NEW.flagged = OLD.flagged AND NEW.kind = OLD.kind
-     AND NEW.query IS OLD.query AND NEW.output_preview IS OLD.output_preview
-     AND NEW.model = OLD.model AND NEW.speaker = OLD.speaker
-     AND NEW.memory_tier = OLD.memory_tier
-     AND NEW.embedding IS OLD.embedding
-     AND NEW.tags = OLD.tags)
-)
-BEGIN
-    SELECT RAISE(ABORT, 'nodes are immutable — append only');
-END;
 """
+
+
+SCHEMA += """
+CREATE TABLE IF NOT EXISTS owner_tier_pins (
+  seq      INTEGER PRIMARY KEY AUTOINCREMENT,
+  node_id  TEXT    NOT NULL,
+  tier     INTEGER CHECK (tier IS NULL OR tier IN (0,1,2)),   -- NULL = release (automation allowed again)
+  set_unix REAL    NOT NULL,
+  source   TEXT    NOT NULL                                     -- 'garden' | 'cli' | test label
+);
+CREATE INDEX IF NOT EXISTS idx_owner_tier_pins_node ON owner_tier_pins(node_id, seq);
+-- insert-only history: reject UPDATE, DELETE and REPLACE (REPLACE's implicit delete skips delete triggers
+-- unless recursive_triggers is on, so block a colliding seq BEFORE INSERT)
+CREATE TRIGGER IF NOT EXISTS owner_tier_pins_no_update BEFORE UPDATE ON owner_tier_pins
+  BEGIN SELECT RAISE(ABORT, 'owner_tier_pins is insert-only'); END;
+CREATE TRIGGER IF NOT EXISTS owner_tier_pins_no_delete BEFORE DELETE ON owner_tier_pins
+  BEGIN SELECT RAISE(ABORT, 'owner_tier_pins is insert-only'); END;
+CREATE TRIGGER IF NOT EXISTS owner_tier_pins_no_replace BEFORE INSERT ON owner_tier_pins
+  WHEN NEW.seq IS NOT NULL AND EXISTS (SELECT 1 FROM owner_tier_pins WHERE seq = NEW.seq)
+  BEGIN SELECT RAISE(ABORT, 'owner_tier_pins is insert-only'); END;
+-- currently pinned nodes = latest row per node with a non-NULL tier
+CREATE VIEW IF NOT EXISTS owner_tier_pinned AS
+  SELECT p.node_id, p.tier FROM owner_tier_pins p
+  WHERE p.tier IS NOT NULL
+    AND p.seq = (SELECT max(q.seq) FROM owner_tier_pins q WHERE q.node_id = p.node_id);
+"""
+
+
+def _node_guard_sql(columns):
+    """One guard definition for fresh and migrated schemas.
+
+    Unknown/new columns are immutable by default. The explicit mutable set is
+    derived state plus the established one-way transitions, not an authority
+    check. An actor able to alter the schema can still remove these guards.
+    """
+    mutable = {"status", "flagged", "embedding", "memory_tier", "gist",
+               "importance", "stability_days", "last_injected", "community",
+               "map_x", "map_y"}
+    frozen = ["NEW.rowid IS OLD.rowid"]
+    for column in columns:
+        if column not in mutable:
+            quoted = '"' + column.replace('"', '""') + '"'
+            frozen.append(f"NEW.{quoted} IS OLD.{quoted}")
+    unchanged = " AND ".join(frozen)
+    update = f"""
+        CREATE TRIGGER IF NOT EXISTS immutable_nodes
+        BEFORE UPDATE ON nodes
+        WHEN NOT (
+            ({unchanged})
+            AND (NEW.embedding IS OLD.embedding
+                 OR (OLD.embedding IS NULL AND NEW.embedding IS NOT NULL))
+            AND (
+                -- Existing branch shapes; common protected fields above apply
+                -- to EVERY branch, including flag and void.
+                (OLD.status != 'void' AND NEW.status = 'void'
+                 AND NEW.flagged IS OLD.flagged AND NEW.gist IS OLD.gist)
+                OR
+                (OLD.flagged = 0 AND NEW.flagged = 1
+                 AND NEW.status IS OLD.status AND NEW.gist IS OLD.gist)
+                OR
+                (NEW.status IS OLD.status AND NEW.flagged IS OLD.flagged
+                 AND NEW.memory_tier IS OLD.memory_tier
+                 AND OLD.embedding IS NULL AND NEW.embedding IS NOT NULL
+                 AND NEW.gist IS OLD.gist)
+                OR
+                (NEW.status IS OLD.status AND NEW.flagged IS OLD.flagged
+                 AND NEW.memory_tier IS NOT OLD.memory_tier
+                 AND NEW.embedding IS OLD.embedding AND NEW.gist IS OLD.gist)
+                OR
+                -- Timestamp maintenance remains an existing compatibility
+                -- exception, alongside scheduling and graph coordinates.
+                (NEW.status IS OLD.status AND NEW.flagged IS OLD.flagged
+                 AND NEW.memory_tier IS OLD.memory_tier
+                 AND NEW.embedding IS OLD.embedding
+                 AND (NEW.gist IS OLD.gist
+                      OR (OLD.gist IS NULL AND NEW.gist IS NOT NULL)))
+            )
+        )
+        BEGIN
+            SELECT RAISE(ABORT, 'nodes are immutable — append only');
+        END;
+    """
+    delete = """
+        CREATE TRIGGER IF NOT EXISTS immutable_nodes_delete
+        BEFORE DELETE ON nodes
+        BEGIN
+            SELECT RAISE(ABORT, 'nodes are immutable — append only');
+        END;
+    """
+    # AFTER INSERT sees the allocated rowid and runs only for rows actually
+    # inserted (not IGNORE/DO NOTHING or UPSERT's UPDATE branch). The registry
+    # survives REPLACE's implicit deletion even when recursive_triggers is OFF.
+    # RAISE(ABORT), rather than a UNIQUE constraint alone, resists an outer
+    # statement's OR IGNORE/REPLACE policy and rolls back the entire statement.
+    identities = """
+        CREATE TABLE IF NOT EXISTS node_identities (
+            node_rowid INTEGER PRIMARY KEY,
+            node_id TEXT UNIQUE
+        ) WITHOUT ROWID;
+    """
+    seed = """
+        INSERT INTO node_identities(node_rowid, node_id)
+        SELECT rowid, id FROM nodes n
+        WHERE NOT EXISTS (
+            SELECT 1 FROM node_identities i WHERE i.node_rowid = n.rowid);
+    """
+    insert = """
+        CREATE TRIGGER IF NOT EXISTS immutable_nodes_insert
+        AFTER INSERT ON nodes
+        BEGIN
+            SELECT RAISE(ABORT, 'nodes are immutable — replacement forbidden')
+            WHERE EXISTS (SELECT 1 FROM node_identities
+                          WHERE node_rowid = NEW.rowid OR node_id = NEW.id);
+            INSERT INTO node_identities(node_rowid, node_id)
+            VALUES(NEW.rowid, NEW.id);
+        END;
+    """
+    identity_insert = """
+        CREATE TRIGGER IF NOT EXISTS immutable_node_identities_insert
+        BEFORE INSERT ON node_identities
+        WHEN EXISTS (SELECT 1 FROM node_identities
+                     WHERE node_rowid = NEW.node_rowid OR node_id = NEW.node_id)
+             OR NOT EXISTS (SELECT 1 FROM nodes
+                            WHERE rowid = NEW.node_rowid AND id IS NEW.node_id)
+        BEGIN
+            SELECT RAISE(ABORT, 'node identities are immutable');
+        END;
+    """
+    identity_update = """
+        CREATE TRIGGER IF NOT EXISTS immutable_node_identities_update
+        BEFORE UPDATE ON node_identities
+        BEGIN
+            SELECT RAISE(ABORT, 'node identities are immutable');
+        END;
+    """
+    identity_delete = """
+        CREATE TRIGGER IF NOT EXISTS immutable_node_identities_delete
+        BEFORE DELETE ON node_identities
+        BEGIN
+            SELECT RAISE(ABORT, 'node identities are immutable');
+        END;
+    """
+    return (update, delete, identities, seed, insert, identity_insert,
+            identity_update, identity_delete)
+
+
+# Only base columns exist before _migrate. Use the same predicate builder so
+# bootstrap and upgrade cannot drift into different content/provenance rules.
+_BASE_NODE_COLUMNS = (
+    "id session kind tool query output_preview result_count latency_ms parent "
+    "agent_id model agent_role speaker memory_tier status flagged trust timestamp "
+    "tags episodic_text embedding importance stability_days last_injected gist"
+).split()
+# Fresh-schema guards are idempotent DDL. Seeding existing identities belongs
+# to the locked migration below, never a deferred read-then-write savepoint.
+SCHEMA += "\n".join(sql for i, sql in enumerate(_node_guard_sql(_BASE_NODE_COLUMNS))
+                    if i != 3)
+
+
+def _install_node_guards(conn, *, check_rows=True):
+    """Skip healthy guards; acquire the writer before reading upgrade state."""
+    names = ("immutable_nodes", "immutable_nodes_delete", "immutable_nodes_insert",
+             "immutable_node_identities_insert", "immutable_node_identities_update",
+             "immutable_node_identities_delete")
+    def normalized(sql):
+        return " ".join(sql.replace("IF NOT EXISTS ", "").split()).rstrip(";")
+    def definitions():
+        columns = [row["name"] for row in conn.execute("PRAGMA table_info(nodes)")]
+        return _node_guard_sql(columns)
+    def mismatch():
+        return conn.execute("""
+            SELECT 1 FROM node_identities i LEFT JOIN nodes n ON n.rowid=i.node_rowid
+            WHERE n.rowid IS NULL OR n.id IS NOT i.node_id LIMIT 1
+        """).fetchone()
+    own_transaction = False
+    savepoint = False
+    try:
+        sqls = definitions()
+        actual = {row["name"]: normalized(row["sql"] or "") for row in conn.execute(
+            "SELECT name,sql FROM sqlite_master WHERE type IN ('table','trigger')")}
+        expected = {}
+        for sql in sqls:
+            match = re.search(r"CREATE (?:TRIGGER|TABLE) IF NOT EXISTS (\w+)", sql)
+            if match:
+                expected[match[1]] = normalized(sql)
+        healthy = (set(expected) == set(names) | {"node_identities"}
+                   and all(actual.get(name) == value for name,value in expected.items()))
+        if healthy:
+            if not check_rows:
+                return
+            if mismatch():
+                raise RuntimeError("node identity registry does not match nodes")
+            missing = conn.execute("""
+                SELECT 1 FROM nodes n WHERE NOT EXISTS
+                (SELECT 1 FROM node_identities i WHERE i.node_rowid=n.rowid) LIMIT 1
+            """).fetchone()
+            if not missing:
+                return
+        # A standalone open holds no read transaction here. Re-read definitions
+        # only after BEGIN IMMEDIATE has waited for any concurrent writer.
+        if not conn.in_transaction:
+            conn.execute("BEGIN IMMEDIATE")
+            own_transaction = True
+        conn.execute("SAVEPOINT node_guards")
+        savepoint = True
+        sqls = definitions()
+        for name in names:
+            conn.execute(f"DROP TRIGGER IF EXISTS {name}")
+        for sql in sqls:
+            conn.execute(sql)
+        if mismatch():
+            raise RuntimeError("node identity registry does not match nodes")
+        conn.execute("RELEASE SAVEPOINT node_guards")
+        savepoint = False
+        if own_transaction:
+            conn.commit()
+    except Exception as exc:
+        if savepoint:
+            conn.execute("ROLLBACK TO SAVEPOINT node_guards")
+            conn.execute("RELEASE SAVEPOINT node_guards")
+        if own_transaction:
+            conn.rollback()
+        raise RuntimeError(
+            "cairn: FATAL — append-only guards could not be installed; "
+            "refusing to open the vault.") from exc
+
 
 
 @dataclass
@@ -755,303 +990,247 @@ RESERVED_RELATION_PREFIXES = ("supersedes", "corrects", "narrows",
                               "applies-after", "conflicts-with", "resolves")
 
 
+def _migrate_connection(conn) -> None:
+    """
+    Upgrade columns, triggers and derived backfills once per SCHEMA_VERSION.
+    Idempotent for retry after interruption; the version is set by Vault only
+    after all required migration work succeeds.
+    """
+    # Optional read-path indexes: failure leaves the existing scan correct.
+    for name, columns in (
+        ("idx_nodes_project_tags", "status, timestamp, id, tags"),
+        ("idx_nodes_parent_status", "parent, status"),
+    ):
+        try:
+            conn.execute(
+                f"CREATE INDEX IF NOT EXISTS {name} ON nodes({columns})")
+        except sqlite3.OperationalError as exc:
+            import sys
+            print(f"Cairn: {name} unavailable; using scan fallback ({exc}).",
+                  file=sys.stderr)
+    migrations = [
+        "ALTER TABLE nodes ADD COLUMN speaker       TEXT    NOT NULL DEFAULT 'agent'",
+        "ALTER TABLE nodes ADD COLUMN memory_tier   INTEGER NOT NULL DEFAULT 1",
+        # Upgrade 1: importance scoring (LUFY + Generative Agents, 2023-2024)
+        # Computed at write time from kind. Enables composite query ranking.
+        "ALTER TABLE nodes ADD COLUMN importance     INTEGER NOT NULL DEFAULT 5",
+        # Upgrade 2: FSRS scheduling (Jarrett Ye 2022, 700M Anki review benchmark)
+        # stability_days: time in days before retrievability drops below 90%.
+        # last_injected: ISO timestamp of last injection — used for overdue scoring.
+        "ALTER TABLE nodes ADD COLUMN stability_days REAL    NOT NULL DEFAULT 1.0",
+        "ALTER TABLE nodes ADD COLUMN last_injected  TEXT",
+        # Upgrade 3: gist layer (fuzzy-trace theory, Brainerd & Reyna).
+        # Verbatim trace = episodic_text (~100 tokens, full fidelity).
+        # Gist trace = ~12-word distillation (survives compression, injected by default).
+        "ALTER TABLE nodes ADD COLUMN gist           TEXT",
+        # Upgrade 4: community (cairn/edges.py label propagation).
+        # 'comm_id|human label' — derived, rewritten on every edge build.
+        "ALTER TABLE nodes ADD COLUMN community      TEXT",
+        # Upgrade 5: provenance — which account/source a session came from
+        # (imports from multiple Claude/GPT accounts). Lives on sessions
+        # because node tags are frozen by the append-only trigger.
+        "ALTER TABLE sessions ADD COLUMN account     TEXT",
+        # Upgrade 5b (attribution v2 / A3): which HARNESS captured a session
+        # (claude-code / codex / import-<src>; NULL = unknown for old rows).
+        # First-write-wins like account; derived at INSERT by _live_harness.
+        "ALTER TABLE sessions ADD COLUMN harness     TEXT",
+        # Upgrade 5c (attribution v2 / confidence): is the account label
+        # LOCKED (proven/explicit — validated CAIRN_ACCOUNT env, channels,
+        # desktop cliSessionId proof, explicit import) vs unlocked (a guess/
+        # fallback — active_accounts default, multi-account CLI login-id,
+        # guarded handle). A locked stamp is never silently overwritten by a
+        # later guess; only fix-session/doctor (human) moves a locked label.
+        # 0 = unlocked/guess. Derived at INSERT by _live_account_locked.
+        "ALTER TABLE sessions ADD COLUMN account_locked INTEGER NOT NULL DEFAULT 0",
+        # Upgrade 6: atlas coordinates — precomputed stable spatial layout
+        # (fractal phyllotaxis, cairn/edges.py). Derived, rewritten on
+        # every edge build. The full-vault map draws these on canvas.
+        "ALTER TABLE nodes ADD COLUMN map_x          REAL",
+        "ALTER TABLE nodes ADD COLUMN map_y          REAL",
+        # Upgrade 7: per-turn token accounting (turn_hook reads transcript
+        # usage). See where spend goes — output = generation cost,
+        # cache_read = carried context (the bloat memory exists to cut).
+        "ALTER TABLE nodes ADD COLUMN tokens_in          INTEGER",
+        "ALTER TABLE nodes ADD COLUMN tokens_out         INTEGER",
+        "ALTER TABLE nodes ADD COLUMN tokens_cache_read  INTEGER",
+        "ALTER TABLE nodes ADD COLUMN tokens_cache_write INTEGER",
+        # Upgrade 8 (5a): tool calls baked into the agent turn as a JSON
+        # list — one exchange = one node, ending the node-per-tool-call
+        # explosion. Written once at INSERT (Stop hook); never UPDATEd, so
+        # the append-only trigger needs no new branch for it.
+        "ALTER TABLE nodes ADD COLUMN tool_calls         TEXT",
+    ]
+    for sql in migrations:
+        try:
+            conn.execute(sql)
+        except sqlite3.OperationalError as exc:
+            if not str(exc).startswith("duplicate column name:"):
+                raise
+
+    # Backs the atlas_stale_on_new_galaxy NOT EXISTS subquery (fires on every
+    # sessions INSERT). Created HERE, not in SCHEMA, because sessions.account is
+    # itself an ADD COLUMN migration above — an index needs the column to exist
+    # (a trigger body doesn't, so the atlas triggers can live in SCHEMA). Without
+    # it each insert full-scans sessions → O(n^2) on large imports/backfills.
+    try:
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_sessions_account ON sessions(account)")
+    except Exception:
+        raise
+
+    # Refresh the atlas invalidation triggers (same drop+recreate pattern as
+    # immutable_nodes below). A DB created by the earlier 04fe766 candidate
+    # carries same-named atlas triggers with the OLD boolean-'stale' bodies, and
+    # SCHEMA's CREATE TRIGGER IF NOT EXISTS cannot swap a body — so drop and
+    # recreate to guarantee the current dirty_rev bodies. No-op on a public
+    # v0.3.1 upgrade (no atlas triggers existed) and on fresh vaults.
+    try:
+        conn.executescript("""
+            DROP TRIGGER IF EXISTS atlas_stale_on_account_change;
+            DROP TRIGGER IF EXISTS atlas_stale_on_new_galaxy;
+            DROP TRIGGER IF EXISTS atlas_stale_on_first_session_node;
+            CREATE TRIGGER IF NOT EXISTS atlas_stale_on_account_change
+            AFTER UPDATE OF account ON sessions
+            FOR EACH ROW WHEN NEW.account IS NOT OLD.account
+            BEGIN
+                INSERT INTO atlas_meta(k, v) VALUES ('dirty_rev', 1)
+                    ON CONFLICT(k) DO UPDATE SET v = v + 1;
+            END;
+            CREATE TRIGGER IF NOT EXISTS atlas_stale_on_new_galaxy
+            AFTER INSERT ON sessions
+            FOR EACH ROW WHEN NEW.account IS NOT NULL
+                 AND NOT EXISTS (SELECT 1 FROM sessions WHERE account = NEW.account AND id <> NEW.id)
+            BEGIN
+                INSERT INTO atlas_meta(k, v) VALUES ('dirty_rev', 1)
+                    ON CONFLICT(k) DO UPDATE SET v = v + 1;
+            END;
+            CREATE TRIGGER IF NOT EXISTS atlas_stale_on_first_session_node
+            AFTER INSERT ON nodes
+            FOR EACH ROW WHEN NEW.status = 'active'
+                 AND NOT EXISTS (SELECT 1 FROM nodes WHERE session = NEW.session AND id <> NEW.id)
+                 AND EXISTS (SELECT 1 FROM sessions WHERE id = NEW.session AND account IS NOT NULL)
+                 AND NOT EXISTS (
+                     SELECT 1 FROM nodes n2 JOIN sessions s2 ON n2.session = s2.id
+                     WHERE n2.id <> NEW.id
+                       AND LOWER(s2.account) = LOWER((SELECT account FROM sessions WHERE id = NEW.session)))
+            BEGIN
+                INSERT INTO atlas_meta(k, v) VALUES ('dirty_rev', 1)
+                    ON CONFLICT(k) DO UPDATE SET v = v + 1;
+            END;
+        """)
+    except Exception:
+        raise
+
+    # One-time upgrade heal for a pre-generation vault. A vault created before
+    # the dirty/built generation model has no 'built_rev' key, so atlas_is_stale
+    # reads 0 > 0 = clean and an ALREADY multi-galaxy (overlapped) vault would
+    # NOT rebuild on the next dashboard open. Mark it dirty ONCE (while built_rev
+    # is still absent) so the first /api/atlas or `cairn sleep` re-separates the
+    # legacy overlap. Gated on >1 distinct account so single-galaxy vaults skip
+    # the needless rebuild; INSERT OR IGNORE stays idempotent across re-opens.
+    try:
+        has_built = conn.execute(
+            "SELECT 1 FROM atlas_meta WHERE k='built_rev'").fetchone()
+        if not has_built:
+            row = conn.execute(
+                "SELECT COUNT(DISTINCT account) c FROM sessions "
+                "WHERE account IS NOT NULL").fetchone()
+            if row and (row["c"] or 0) > 1:
+                conn.execute(
+                    "INSERT OR IGNORE INTO atlas_meta(k, v) VALUES('dirty_rev', 1)")
+    except Exception:
+        raise
+
+    _install_node_guards(conn)
+
+    # Backfill importance for existing nodes.
+    # Re-derive from kind. Safe now that the new trigger is installed.
+    # Only touches nodes at default importance=5 whose kind maps elsewhere.
+    try:
+        for kind, score in KIND_IMPORTANCE.items():
+            if score != 5:
+                conn.execute(
+                    "UPDATE nodes SET importance=? WHERE kind=? AND importance=5",
+                    (score, kind)
+                )
+        conn.commit()
+    except Exception:
+        raise
+
+    # Backfill gists for pre-gist-layer nodes (one-time, idempotent).
+    try:
+        rows = conn.execute(
+            "SELECT id, kind, query, output_preview, episodic_text "
+            "FROM nodes WHERE gist IS NULL"
+        ).fetchall()
+        for r in rows:
+            g = _gist_from_text(r["query"] or r["output_preview"]
+                                or r["episodic_text"] or "")
+            if g:
+                conn.execute(
+                    "UPDATE nodes SET gist=? WHERE id=?", (g, r["id"])
+                )
+        if rows:
+            conn.commit()
+    except Exception:
+        raise
+
+
+# Registry/review metadata must come from validated author paths, never a
+# generic note or session import. A trailing colon denotes a tag prefix.
+RESERVED_AUTHORITY_TAGS = ('registry-row', 'project-review-row', 'review-family:')
+RESERVED_AUTHORITY_SESSIONS = ('registry', 'project-registry', 'project-review')
+
+
+def is_reserved_authority_tag(tag: str) -> bool:
+    tag = tag.casefold()
+    return any(tag.startswith(t) if t.endswith(':') else tag == t
+               for t in RESERVED_AUTHORITY_TAGS)
+
+
 class Vault:
     """
     The store. Append-only, immutable, episodic.
     SQLite under the hood — zero infrastructure, runs anywhere.
     """
 
-    def __init__(self, db_path: Path | None = None):
-        VAULT_ROOT.mkdir(parents=True, exist_ok=True)
-        # Resolve at CALL time, never bind the default in the signature: a default
-        # of DB_PATH froze the real-vault path at import, so monkeypatching
-        # VAULT_ROOT in tests silently failed and test writes leaked into the live
-        # vault. Resolving VAULT_ROOT here makes isolation actually work.
+    def __init__(self, db_path: Path | None = None, *, read_only: bool = False):
+        # Resolve at call time so test homes cannot leak writes to the live vault.
         self.db_path = Path(db_path) if db_path is not None else VAULT_ROOT / "cairn.db"
-        self.conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
-        # Concurrency: the vault is a multi-writer brain — many models/agents
-        # (Claude, Codex, open models) + the dashboard can read/write at once.
-        # WAL lets readers and the writer not block each other (default 'delete'
-        # mode takes an exclusive lock that freezes the whole DB on every write);
-        # busy_timeout makes a contending writer wait-and-retry instead of
-        # erroring 'database is locked'; synchronous=NORMAL is WAL's safe, fast
-        # companion. These make concurrent multi-model writes actually safe.
+        if not read_only:
+            self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self.conn = sqlite3.connect(
+            self.db_path.resolve().as_uri() + "?mode=ro" if read_only else str(self.db_path),
+            uri=read_only, check_same_thread=False)
         try:
-            self.conn.execute("PRAGMA journal_mode=WAL")
+            self.conn.row_factory = sqlite3.Row
             self.conn.execute("PRAGMA busy_timeout=5000")
-            self.conn.execute("PRAGMA synchronous=NORMAL")
-        except Exception:
-            pass  # never block vault open on PRAGMA (e.g. read-only media)
-        self.conn.row_factory = sqlite3.Row
-        self.conn.executescript(SCHEMA)
-        self._migrate()
-        self.conn.commit()
+            if read_only:
+                # Never initialize, migrate, change journal mode, or create a DB.
+                self.conn.execute("PRAGMA query_only=ON")
+            else:
+                version = self.conn.execute("PRAGMA user_version").fetchone()[0]
+                if version > SCHEMA_VERSION:
+                    raise RuntimeError("Vault schema is newer than this Cairn version")
+                self.conn.execute("PRAGMA journal_mode=WAL")
+                self.conn.execute("PRAGMA synchronous=NORMAL")
+                if version < SCHEMA_VERSION:
+                    self.conn.executescript(SCHEMA)
+                    self._migrate()
+                    self.conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+                    self.conn.commit()
+                else:
+                    # Cheap schema-only verification keeps guards fail-closed even
+                    # if external DDL removed one. No full node/identity scans.
+                    _install_node_guards(self.conn, check_rows=False)
+        except BaseException:
+            self.conn.close()
+            raise
         self._embedder = None
-        self._index    = None   # lazy EmbeddingIndex — built on first query
+        self._index = None
 
     def _migrate(self) -> None:
-        """
-        Add columns + refresh triggers on every open. Safe and idempotent.
-
-        Column migrations: ALTER TABLE ADD COLUMN with try/except per column.
-        Trigger migration: drop + recreate so updated allowed-mutation rules
-        take effect without requiring a schema version bump.
-        """
-        migrations = [
-            "ALTER TABLE nodes ADD COLUMN speaker       TEXT    NOT NULL DEFAULT 'agent'",
-            "ALTER TABLE nodes ADD COLUMN memory_tier   INTEGER NOT NULL DEFAULT 1",
-            # Upgrade 1: importance scoring (LUFY + Generative Agents, 2023-2024)
-            # Computed at write time from kind. Enables composite query ranking.
-            "ALTER TABLE nodes ADD COLUMN importance     INTEGER NOT NULL DEFAULT 5",
-            # Upgrade 2: FSRS scheduling (Jarrett Ye 2022, 700M Anki review benchmark)
-            # stability_days: time in days before retrievability drops below 90%.
-            # last_injected: ISO timestamp of last injection — used for overdue scoring.
-            "ALTER TABLE nodes ADD COLUMN stability_days REAL    NOT NULL DEFAULT 1.0",
-            "ALTER TABLE nodes ADD COLUMN last_injected  TEXT",
-            # Upgrade 3: gist layer (fuzzy-trace theory, Brainerd & Reyna).
-            # Verbatim trace = episodic_text (~100 tokens, full fidelity).
-            # Gist trace = ~12-word distillation (survives compression, injected by default).
-            "ALTER TABLE nodes ADD COLUMN gist           TEXT",
-            # Upgrade 4: community (cairn/edges.py label propagation).
-            # 'comm_id|human label' — derived, rewritten on every edge build.
-            "ALTER TABLE nodes ADD COLUMN community      TEXT",
-            # Upgrade 5: provenance — which account/source a session came from
-            # (imports from multiple Claude/GPT accounts). Lives on sessions
-            # because node tags are frozen by the append-only trigger.
-            "ALTER TABLE sessions ADD COLUMN account     TEXT",
-            # Upgrade 5b (attribution v2 / A3): which HARNESS captured a session
-            # (claude-code / codex / import-<src>; NULL = unknown for old rows).
-            # First-write-wins like account; derived at INSERT by _live_harness.
-            "ALTER TABLE sessions ADD COLUMN harness     TEXT",
-            # Upgrade 5c (attribution v2 / confidence): is the account label
-            # LOCKED (proven/explicit — validated CAIRN_ACCOUNT env, channels,
-            # desktop cliSessionId proof, explicit import) vs unlocked (a guess/
-            # fallback — active_accounts default, multi-account CLI login-id,
-            # guarded handle). A locked stamp is never silently overwritten by a
-            # later guess; only fix-session/doctor (human) moves a locked label.
-            # 0 = unlocked/guess. Derived at INSERT by _live_account_locked.
-            "ALTER TABLE sessions ADD COLUMN account_locked INTEGER NOT NULL DEFAULT 0",
-            # Upgrade 6: atlas coordinates — precomputed stable spatial layout
-            # (fractal phyllotaxis, cairn/edges.py). Derived, rewritten on
-            # every edge build. The full-vault map draws these on canvas.
-            "ALTER TABLE nodes ADD COLUMN map_x          REAL",
-            "ALTER TABLE nodes ADD COLUMN map_y          REAL",
-            # Upgrade 7: per-turn token accounting (turn_hook reads transcript
-            # usage). See where spend goes — output = generation cost,
-            # cache_read = carried context (the bloat memory exists to cut).
-            "ALTER TABLE nodes ADD COLUMN tokens_in          INTEGER",
-            "ALTER TABLE nodes ADD COLUMN tokens_out         INTEGER",
-            "ALTER TABLE nodes ADD COLUMN tokens_cache_read  INTEGER",
-            "ALTER TABLE nodes ADD COLUMN tokens_cache_write INTEGER",
-            # Upgrade 8 (5a): tool calls baked into the agent turn as a JSON
-            # list — one exchange = one node, ending the node-per-tool-call
-            # explosion. Written once at INSERT (Stop hook); never UPDATEd, so
-            # the append-only trigger needs no new branch for it.
-            "ALTER TABLE nodes ADD COLUMN tool_calls         TEXT",
-        ]
-        for sql in migrations:
-            try:
-                self.conn.execute(sql)
-            except Exception:
-                pass  # column already exists — idempotent
-
-        # Backs the atlas_stale_on_new_galaxy NOT EXISTS subquery (fires on every
-        # sessions INSERT). Created HERE, not in SCHEMA, because sessions.account is
-        # itself an ADD COLUMN migration above — an index needs the column to exist
-        # (a trigger body doesn't, so the atlas triggers can live in SCHEMA). Without
-        # it each insert full-scans sessions → O(n^2) on large imports/backfills.
-        try:
-            self.conn.execute(
-                "CREATE INDEX IF NOT EXISTS idx_sessions_account ON sessions(account)")
-        except Exception:
-            pass
-
-        # Refresh the atlas invalidation triggers (same drop+recreate pattern as
-        # immutable_nodes below). A DB created by the earlier 04fe766 candidate
-        # carries same-named atlas triggers with the OLD boolean-'stale' bodies, and
-        # SCHEMA's CREATE TRIGGER IF NOT EXISTS cannot swap a body — so drop and
-        # recreate to guarantee the current dirty_rev bodies. No-op on a public
-        # v0.3.1 upgrade (no atlas triggers existed) and on fresh vaults.
-        try:
-            self.conn.executescript("""
-                DROP TRIGGER IF EXISTS atlas_stale_on_account_change;
-                DROP TRIGGER IF EXISTS atlas_stale_on_new_galaxy;
-                DROP TRIGGER IF EXISTS atlas_stale_on_first_session_node;
-                CREATE TRIGGER IF NOT EXISTS atlas_stale_on_account_change
-                AFTER UPDATE OF account ON sessions
-                FOR EACH ROW WHEN NEW.account IS NOT OLD.account
-                BEGIN
-                    INSERT INTO atlas_meta(k, v) VALUES ('dirty_rev', 1)
-                        ON CONFLICT(k) DO UPDATE SET v = v + 1;
-                END;
-                CREATE TRIGGER IF NOT EXISTS atlas_stale_on_new_galaxy
-                AFTER INSERT ON sessions
-                FOR EACH ROW WHEN NEW.account IS NOT NULL
-                     AND NOT EXISTS (SELECT 1 FROM sessions WHERE account = NEW.account AND id <> NEW.id)
-                BEGIN
-                    INSERT INTO atlas_meta(k, v) VALUES ('dirty_rev', 1)
-                        ON CONFLICT(k) DO UPDATE SET v = v + 1;
-                END;
-                CREATE TRIGGER IF NOT EXISTS atlas_stale_on_first_session_node
-                AFTER INSERT ON nodes
-                FOR EACH ROW WHEN NEW.status = 'active'
-                     AND NOT EXISTS (SELECT 1 FROM nodes WHERE session = NEW.session AND id <> NEW.id)
-                     AND EXISTS (SELECT 1 FROM sessions WHERE id = NEW.session AND account IS NOT NULL)
-                     AND NOT EXISTS (
-                         SELECT 1 FROM nodes n2 JOIN sessions s2 ON n2.session = s2.id
-                         WHERE n2.id <> NEW.id
-                           AND LOWER(s2.account) = LOWER((SELECT account FROM sessions WHERE id = NEW.session)))
-                BEGIN
-                    INSERT INTO atlas_meta(k, v) VALUES ('dirty_rev', 1)
-                        ON CONFLICT(k) DO UPDATE SET v = v + 1;
-                END;
-            """)
-        except Exception:
-            pass
-
-        # One-time upgrade heal for a pre-generation vault. A vault created before
-        # the dirty/built generation model has no 'built_rev' key, so atlas_is_stale
-        # reads 0 > 0 = clean and an ALREADY multi-galaxy (overlapped) vault would
-        # NOT rebuild on the next dashboard open. Mark it dirty ONCE (while built_rev
-        # is still absent) so the first /api/atlas or `cairn sleep` re-separates the
-        # legacy overlap. Gated on >1 distinct account so single-galaxy vaults skip
-        # the needless rebuild; INSERT OR IGNORE stays idempotent across re-opens.
-        try:
-            has_built = self.conn.execute(
-                "SELECT 1 FROM atlas_meta WHERE k='built_rev'").fetchone()
-            if not has_built:
-                row = self.conn.execute(
-                    "SELECT COUNT(DISTINCT account) c FROM sessions "
-                    "WHERE account IS NOT NULL").fetchone()
-                if row and (row["c"] or 0) > 1:
-                    self.conn.execute(
-                        "INSERT OR IGNORE INTO atlas_meta(k, v) VALUES('dirty_rev', 1)")
-        except Exception:
-            pass
-
-        # Refresh immutable trigger FIRST — the new scheduling-metadata branch
-        # (which allows importance/stability_days/last_injected changes) must be
-        # installed before we run the importance backfill below. The old trigger
-        # would block those UPDATEs since it has no branch for them.
-        # The append-only guarantee — enforced in the DB, not just by convention.
-        # An UPDATE is allowed ONLY if it matches a known-legitimate mutation
-        # below AND leaves IDENTITY + CONTENT + chain frozen: query,
-        # output_preview, episodic_text, parent never change (verified: no code
-        # path UPDATEs them), and gist only NULL→value (the one-time backfill).
-        # This closes the "content rides a void/flag/embed/tier" poisoning hole.
-        try:
-            self.conn.execute("DROP TRIGGER IF EXISTS immutable_nodes")
-            self.conn.executescript("""
-                CREATE TRIGGER IF NOT EXISTS immutable_nodes
-                BEFORE UPDATE ON nodes
-                WHEN NOT (
-                    -- (1) active → void (curator retirement)
-                    (OLD.status != 'void' AND NEW.status = 'void'
-                     AND NEW.id = OLD.id AND NEW.kind = OLD.kind
-                     AND NEW.flagged = OLD.flagged
-                     AND NEW.query IS OLD.query
-                     AND NEW.output_preview IS OLD.output_preview
-                     AND NEW.episodic_text IS OLD.episodic_text
-                     AND NEW.gist IS OLD.gist AND NEW.parent IS OLD.parent)
-                    OR
-                    -- (2) flag for review (0 → 1)
-                    (NEW.flagged = 1 AND OLD.flagged = 0
-                     AND NEW.id = OLD.id AND NEW.status = OLD.status
-                     AND NEW.kind = OLD.kind
-                     AND NEW.query IS OLD.query
-                     AND NEW.output_preview IS OLD.output_preview
-                     AND NEW.episodic_text IS OLD.episodic_text
-                     AND NEW.gist IS OLD.gist AND NEW.parent IS OLD.parent)
-                    OR
-                    -- (3) embedding backfill (NULL → vector)
-                    (NEW.id = OLD.id AND NEW.status = OLD.status
-                     AND NEW.flagged = OLD.flagged AND NEW.kind = OLD.kind
-                     AND NEW.query IS OLD.query
-                     AND NEW.output_preview IS OLD.output_preview
-                     AND NEW.episodic_text IS OLD.episodic_text
-                     AND NEW.gist IS OLD.gist AND NEW.parent IS OLD.parent
-                     AND NEW.model = OLD.model AND NEW.speaker = OLD.speaker
-                     AND NEW.memory_tier = OLD.memory_tier
-                     AND OLD.embedding IS NULL AND NEW.embedding IS NOT NULL)
-                    OR
-                    -- (4) memory-tier change
-                    (NEW.id = OLD.id AND NEW.status = OLD.status
-                     AND NEW.flagged = OLD.flagged AND NEW.kind = OLD.kind
-                     AND NEW.query IS OLD.query
-                     AND NEW.output_preview IS OLD.output_preview
-                     AND NEW.episodic_text IS OLD.episodic_text
-                     AND NEW.gist IS OLD.gist AND NEW.parent IS OLD.parent
-                     AND NEW.model = OLD.model AND NEW.speaker = OLD.speaker
-                     AND NEW.memory_tier != OLD.memory_tier
-                     AND NEW.embedding IS OLD.embedding)
-                    OR
-                    -- (5) scheduling metadata + derived graph fields (importance,
-                    --     stability_days, last_injected, community, map_x/map_y,
-                    --     timestamp) + gist backfill (NULL→value). Content frozen.
-                    (NEW.id = OLD.id AND NEW.status = OLD.status
-                     AND NEW.flagged = OLD.flagged AND NEW.kind = OLD.kind
-                     AND NEW.query IS OLD.query
-                     AND NEW.output_preview IS OLD.output_preview
-                     AND NEW.episodic_text IS OLD.episodic_text
-                     AND NEW.parent IS OLD.parent
-                     AND NEW.model = OLD.model AND NEW.speaker = OLD.speaker
-                     AND NEW.memory_tier = OLD.memory_tier
-                     AND NEW.embedding IS OLD.embedding AND NEW.tags = OLD.tags
-                     AND (NEW.gist IS OLD.gist
-                          OR (OLD.gist IS NULL AND NEW.gist IS NOT NULL)))
-                )
-                BEGIN
-                    SELECT RAISE(ABORT, 'nodes are immutable — append only');
-                END;
-            """)
-            self.conn.commit()
-        except Exception:
-            pass
-
-        # Fail LOUD if the guard didn't install. The append-only law IS the
-        # product; a missing trigger = a silently mutable vault. Refuse to
-        # operate without the guarantee rather than corrupt trust in silence.
-        guard = self.conn.execute(
-            "SELECT 1 FROM sqlite_master "
-            "WHERE type='trigger' AND name='immutable_nodes'"
-        ).fetchone()
-        if not guard:
-            raise RuntimeError(
-                "cairn: FATAL — append-only guard 'immutable_nodes' is missing; "
-                "refusing to open a vault without write protection. Restore from "
-                "a backup (cairn backup) or recreate the schema.")
-
-        # Backfill importance for existing nodes.
-        # Re-derive from kind. Safe now that the new trigger is installed.
-        # Only touches nodes at default importance=5 whose kind maps elsewhere.
-        try:
-            for kind, score in KIND_IMPORTANCE.items():
-                if score != 5:
-                    self.conn.execute(
-                        "UPDATE nodes SET importance=? WHERE kind=? AND importance=5",
-                        (score, kind)
-                    )
-            self.conn.commit()
-        except Exception:
-            pass
-
-        # Backfill gists for pre-gist-layer nodes (one-time, idempotent).
-        try:
-            rows = self.conn.execute(
-                "SELECT id, kind, query, output_preview, episodic_text "
-                "FROM nodes WHERE gist IS NULL"
-            ).fetchall()
-            for r in rows:
-                g = _gist_from_text(r["query"] or r["output_preview"]
-                                    or r["episodic_text"] or "")
-                if g:
-                    self.conn.execute(
-                        "UPDATE nodes SET gist=? WHERE id=?", (g, r["id"])
-                    )
-            if rows:
-                self.conn.commit()
-        except Exception:
-            pass
+        _migrate_connection(self.conn)
 
     def backup(self, dest: Optional[Path] = None) -> Path:
         """Append-only safety net: snapshot the live vault to a timestamped file
@@ -1151,7 +1330,19 @@ class Vault:
                     f"'{(best_match['query'] or '')[:60]}'")
         return None
 
-    def write(self, node: MicroNode, commit: bool = True) -> MicroNode:
+    def write(self, node: MicroNode, commit: bool = True, *, preserve_session_identity: bool = False,
+              _verified_tool_ids=None) -> MicroNode:
+        # Explicitly enrolled transcript capture must not promote or replace an
+        # existing session's account stamp via generic channel defaults. Require
+        # the caller's transaction so the checked stamp cannot race another writer.
+        prior_identity = None
+        if preserve_session_identity:
+            if not self.conn.in_transaction:
+                raise ValueError('preserving session identity requires a transaction')
+            row = self.conn.execute('SELECT account,account_locked FROM sessions WHERE id=?',(node.session,)).fetchone()
+            if row is None:
+                raise ValueError('preserving session identity requires an enrolled session')
+            prior_identity = (row[0],row[1])
         # ── 0. Secret redaction — THE write-gate (append-only safety). EVERY
         # writer funnels through write() — cairn_note, importer, MCP, backfill,
         # distill, consolidate, the hooks — so scrubbing the source text fields
@@ -1166,13 +1357,20 @@ class Vault:
                 print("cairn: WARNING — CAIRN_NO_REDACT=1; secrets are NOT "
                       "scrubbed before write", file=_sys.stderr)
                 Vault._no_redact_warned = True
+            if _verified_tool_ids:
+                from cairn.tool_evidence import redact_tool_calls
+                node.tool_calls = redact_tool_calls(node.tool_calls, _verified_tool_ids, lambda value: value)
         else:
             try:
                 from cairn.redact import scrub
                 node.query          = scrub(node.query)
                 node.output_preview = scrub(node.output_preview)
                 node.episodic_full  = scrub(node.episodic_full)
-                node.tool_calls     = scrub(node.tool_calls)
+                if _verified_tool_ids:
+                    from cairn.tool_evidence import redact_tool_calls
+                    node.tool_calls = redact_tool_calls(node.tool_calls, _verified_tool_ids, scrub)
+                else:
+                    node.tool_calls = scrub(node.tool_calls)
                 node.tags           = [scrub(t) for t in (node.tags or [])]
             except Exception:
                 node.query          = "[capture suppressed — redactor unavailable]"
@@ -1229,7 +1427,7 @@ class Vault:
             node.tokens_in, node.tokens_out, node.tokens_cache_read, node.tokens_cache_write,
             node.tool_calls
         ))
-        _acct, _locked = _resolve_account(node.session)
+        _acct, _locked = prior_identity if prior_identity is not None else _resolve_account(node.session)
         _acct = _canonical_account(_acct)     # unify letter-case → one galaxy per identity
         # First-write stamps (account, account_locked). On conflict: a LOCKED
         # incoming write (proven/explicit) may upgrade an unlocked (guessed)
@@ -1281,7 +1479,7 @@ class Vault:
         """
         try:
             cur = self.conn.execute(
-                "UPDATE nodes SET status='void' WHERE id=? AND status!='void'",
+                "UPDATE nodes SET status='void', memory_tier=2 WHERE id=? AND status!='void'",
                 (node_id,))
             if cur.rowcount != 1:
                 self.conn.rollback()          # nothing voided → no audit either
@@ -1383,11 +1581,27 @@ class Vault:
             rel = self.incoming_relations(ids)
         except Exception:
             return {}
-        return {
+        result = {
             nid: "⚠ " + " · ".join(
                 self._RELATION_PHRASES[p].format(src) for p, src in pairs)
             for nid, pairs in rel.items() if pairs
         }
+        from .attribution import annotations
+        try:
+            labels = annotations(self.conn, ids)
+        except Exception:
+            # A supplement error must not relabel unrelated notes. If even the
+            # binding lookup fails, retain ordinary relations without guessing.
+            labels = {}
+            try:
+                for nid in ids:
+                    if self.conn.execute('SELECT 1 FROM turn_bindings WHERE node_id=?', (nid,)).fetchone():
+                        labels[nid] = 'Attribution supplement unavailable; source identity is unverified.'
+            except Exception:
+                pass
+        for nid, label in labels.items():
+            result[nid] = result.get(nid, '') + (' · ' if nid in result else '') + label
+        return result
 
     def flag(self, node_id: str) -> None:
         self.conn.execute(
@@ -1414,8 +1628,63 @@ class Vault:
         self.conn.commit()
         return True
 
+    def set_owner_tier(self, node_id: str, tier: int | None, source: str) -> bool:
+        """Append owner policy and apply its tier atomically; None releases it."""
+        if tier is not None and (type(tier) is not int or tier not in (0, 1, 2)):
+            return False
+        if not isinstance(source, str) or not source.strip():
+            raise ValueError("owner_tier_source_required")
+        # INSERT...SELECT acquires the write transaction before looking up the
+        # node. Savepoints preserve any surrounding caller transaction.
+        marker = "owner_tier_" + uuid.uuid4().hex
+        self.conn.execute("SAVEPOINT " + marker)
+        try:
+            cursor = self.conn.execute(
+                "INSERT INTO owner_tier_pins(node_id,tier,set_unix,source) "
+                "SELECT id,?,?,? FROM nodes WHERE id=?",
+                (tier, datetime.now(timezone.utc).timestamp(), source, node_id))
+            written = cursor.rowcount == 1
+            if written and tier is not None:
+                self.conn.execute(
+                    "UPDATE nodes SET memory_tier=? WHERE id=? AND memory_tier IS NOT ?",
+                    (tier, node_id, tier))
+            self.conn.execute("RELEASE " + marker)
+            return written
+        except BaseException:
+            self.conn.execute("ROLLBACK TO " + marker)
+            self.conn.execute("RELEASE " + marker)
+            raise
+
+    def set_tier_auto(self, node_id: str, tier: int, *, expected: int | None = None) -> bool:
+        """One atomic update respects the most recent owner policy event.
+
+        expected: the tier the caller selected the node on. When given, the
+        UPDATE also requires memory_tier=expected in the SAME statement, so a
+        tier changed by another connection after the caller's SELECT is never
+        overwritten. No pre-read."""
+        if type(tier) is not int or tier not in (0, 1, 2):
+            return False
+        if expected is not None and (type(expected) is not int or expected not in (0, 1, 2)):
+            return False
+        sql = ("UPDATE nodes SET memory_tier=? WHERE id=? AND memory_tier IS NOT ? "
+               "AND id NOT IN (SELECT node_id FROM owner_tier_pinned)")
+        params = (tier, node_id, tier)
+        if expected is not None:
+            sql += " AND memory_tier=?"
+            params += (expected,)
+        cursor = self.conn.execute(sql, params)
+        self.conn.commit()
+        return cursor.rowcount == 1
+
+    def owner_tier_pin(self, node_id: str) -> int | None:
+        row = self.conn.execute(
+            "SELECT tier FROM owner_tier_pins WHERE node_id=? ORDER BY seq DESC LIMIT 1",
+            (node_id,)).fetchone()
+        return row[0] if row else None
+
     def set_stability(self, node_id: str, stability_days: float,
-                      last_injected: Optional[str] = None) -> bool:
+                      last_injected: Optional[str] = None, *,
+                      preserve_last_injected: bool = False) -> bool:
         """
         Update FSRS scheduling state for a node.
 
@@ -1429,18 +1698,66 @@ class Vault:
           Nodes with overdue_score > 1.0 are behind their schedule.
 
         Allowed by immutability trigger (scheduling metadata branch).
+        preserve_last_injected=True updates only stability; detector credit is
+        not a new exposure. The default retains existing caller behavior.
         Returns True if the update was applied.
         """
         row = self.get(node_id)
         if not row or row["status"] == "void":
             return False
-        ts = last_injected or datetime.now(timezone.utc).isoformat()
-        self.conn.execute(
-            "UPDATE nodes SET stability_days=?, last_injected=? WHERE id=?",
-            (max(0.1, float(stability_days)), ts, node_id)
-        )
+        if preserve_last_injected:
+            self.conn.execute(
+                "UPDATE nodes SET stability_days=? WHERE id=?",
+                (max(0.1, float(stability_days)), node_id))
+        else:
+            ts = last_injected or datetime.now(timezone.utc).isoformat()
+            self.conn.execute(
+                "UPDATE nodes SET stability_days=?, last_injected=? WHERE id=?",
+                (max(0.1, float(stability_days)), ts, node_id))
         self.conn.commit()
         return True
+
+    def record_node_use(self, node_ids: list, session: str,
+                        evidence_type: str) -> set[str]:
+        """Append detector receipts and return only this call's inserted IDs.
+
+        compiled_output means generated-context inclusion; hook_term_overlap
+        is a proxy. Neither proves actual model use. A savepoint keeps failure
+        atomic without committing or rolling back unrelated caller work.
+        """
+        savepoint = None
+        try:
+            if (evidence_type not in ("compiled_output", "hook_term_overlap")
+                    or not isinstance(session, str) or not session
+                    or not isinstance(node_ids, (list, tuple))
+                    or any(not isinstance(nid, str) or not nid for nid in node_ids)):
+                return set()
+            ids = list(dict.fromkeys(node_ids))
+            if not ids:
+                return set()
+            name = "node_use_" + uuid.uuid4().hex
+            self.conn.execute("SAVEPOINT " + name)
+            savepoint = name
+            now = datetime.now(timezone.utc).isoformat()
+            inserted = set()
+            for nid in ids:
+                cur = self.conn.execute(
+                    "INSERT OR IGNORE INTO node_use_events "
+                    "(node_id, session, evidence_type, observed_at) "
+                    "SELECT id, ?, ?, ? FROM nodes WHERE id=?",
+                    (session, evidence_type, now, nid))
+                if cur.rowcount == 1:
+                    inserted.add(nid)
+            self.conn.execute("RELEASE " + name)
+            return inserted
+        except Exception:
+            if savepoint is not None:
+                try:
+                    self.conn.execute("ROLLBACK TO " + savepoint)
+                    self.conn.execute("RELEASE " + savepoint)
+                except Exception:
+                    pass
+            return set()
 
     # ── attention ledger (write-through receipts for every shown memory) ──────
 
@@ -1473,10 +1790,14 @@ class Vault:
         except Exception:
             return 0
 
-    def mark_cited(self, node_ids: list) -> int:
+    def mark_cited(self, node_ids: list, session: Optional[str] = None) -> int:
         """
-        Close the loop: a shown node's content appeared in compiled output —
-        the model actually used it. Marks the most recent unmarked receipts.
+        Legacy explicit receipt-credit helper; compiler inclusion no longer
+        calls this method. A cited flag alone does not prove actual model use.
+        Credit only the latest receipt per node in the showing session.
+        None addresses only legacy unscoped receipts.
+        An already-cited latest receipt never falls back to older history;
+        repeating a compile or a node ID therefore cannot overcredit it.
         Returns number of ledger rows updated.
         """
         if not node_ids:
@@ -1485,10 +1806,12 @@ class Vault:
             now = datetime.now(timezone.utc).isoformat()
             n = 0
             with self.conn:
-                for nid in node_ids:
+                for nid in dict.fromkeys(node_ids):
                     cur = self.conn.execute(
                         "UPDATE attention_ledger SET cited=1, cited_at=? "
-                        "WHERE node_id=? AND cited=0", (now, nid))
+                        "WHERE id=(SELECT MAX(id) FROM attention_ledger "
+                        "WHERE node_id=? AND session=?) AND cited=0",
+                        (now, nid, session or ""))
                     n += cur.rowcount
             return n
         except Exception:
@@ -1725,6 +2048,7 @@ class Vault:
              The immutability trigger allows updating NULL→non-NULL embedding
              regardless of whether episodic_text is set.
         """
+        owns_transaction = not self.conn.in_transaction
         if not self._embedder:
             self.load_embedder()
 
@@ -1774,12 +2098,26 @@ class Vault:
 
         texts = [t for _, t in all_items]
         blobs = self._embedder.encode(texts)  # backend handles batching + hardware
-        for (row_id, _), blob in zip(all_items, blobs):
-            self.conn.execute("UPDATE nodes SET embedding=? WHERE id=?", (blob, row_id))
-        self.conn.commit()
+        try:
+            for (row_id, _), blob in zip(all_items, blobs):
+                self.conn.execute("UPDATE nodes SET embedding=? WHERE id=?", (blob, row_id))
+            self.conn.commit()
+        except BaseException:
+            # A failed implicit BEGIN/UPDATE can leave an open transaction.
+            # Reusing it after a peer commit can pin a stale WAL snapshot and
+            # turn later writes into SQLITE_BUSY_SNAPSHOT. Only unwind our own
+            # transaction; an enclosing caller owns its failure policy.
+            if owns_transaction and self.conn.in_transaction:
+                try:
+                    self.conn.rollback()
+                except Exception:
+                    pass  # preserve the original exception for the caller
+            raise
         return len(all_items)
 
-    def query_episodic(self, question: str, k: int = 8, session_id: str | None = None) -> list:
+
+    def query_episodic(self, question: str, k: int = 8, session_id: str | None = None,
+                       *, allowed_ids: set[str] | list[str] | None = None) -> list:
         """
         Semantic search across episodic text embeddings.
         Returns top-k nodes most similar to the question.
@@ -1791,6 +2129,12 @@ class Vault:
         episodic_text contains 'gpt-4o' + 'slow' or 'nothing' — clustered
         by the semantic embedding, not by keyword match alone.
         """
+        if allowed_ids is not None:
+            allowed_ids = tuple(allowed_ids)
+        if k <= 0 or allowed_ids is not None and not allowed_ids:
+            return []
+        # Explicit fetch scope is applied before top-k, reusing the reviewed
+        # assembly mask. Unscoped ranking and all write/capture paths are intact.
         # Fresh vault / embedder never run → no vectors to compare against.
         # Keyword-fallback (the promise above) instead of loading the model, so
         # fetch/wander/search/dashboard work on a brand-new install rather than
@@ -1799,12 +2143,12 @@ class Vault:
             "SELECT 1 FROM nodes WHERE embedding IS NOT NULL AND status != 'void' LIMIT 1"
         ).fetchone()
         if not has_emb:
-            return self._keyword_fallback(question, k, session_id)
+            return self._keyword_fallback(question, k, session_id, allowed_ids=allowed_ids)
         if not self._embedder:
             try:
                 self.load_embedder()
             except Exception:
-                return self._keyword_fallback(question, k, session_id)
+                return self._keyword_fallback(question, k, session_id, allowed_ids=allowed_ids)
 
         # embed the question using whatever backend is active
         q_blob = self._embedder.encode_one(question)
@@ -1890,12 +2234,15 @@ class Vault:
         fast = self._query_fast(
             q_blob, q_keywords, k, session_id,
             (W_RELEVANCE, W_RECENCY, W_KEYWORD, W_IMPORTANCE),
-            RECENCY_LAMBDA, now_ts)
+            RECENCY_LAMBDA, now_ts, allowed_ids=allowed_ids)
         if fast is not None:
             return fast
 
         clause = "AND session=?" if session_id else ""
         params = (session_id,) if session_id else ()
+        if allowed_ids is not None:
+            clause += ' AND id IN (SELECT value FROM json_each(?))'
+            params += (json.dumps(allowed_ids),)
         rows = self.conn.execute(f"""
             SELECT * FROM nodes
             WHERE embedding IS NOT NULL
@@ -1919,7 +2266,7 @@ class Vault:
                     + W_KEYWORD * kw + W_IMPORTANCE * imp)
             scored.append((comp, cos_sim, rec, kw, imp, row))
 
-        scored.sort(key=lambda x: -x[0])
+        scored.sort(key=lambda x: (-x[0], x[5]["id"]))
         results = []
         for comp, cos_sim, rec, kw, imp, row in scored[:k]:
             d = dict(row)
@@ -1931,8 +2278,9 @@ class Vault:
             results.append(d)
         return results
 
+
     def _keyword_fallback(self, question: str, k: int = 8,
-                          session_id: str | None = None) -> list:
+                          session_id: str | None = None, *, allowed_ids=None) -> list:
         """Keyword search for when semantic retrieval isn't available — a fresh
         vault with no embeddings, or an embedder that can't load/download.
         Returns the same dict(row) shape as query_episodic so every caller
@@ -1943,6 +2291,10 @@ class Vault:
         params: list = [like, like, like]
         if session_id:
             params.append(session_id)
+        if allowed_ids is not None:
+            if not allowed_ids:return []
+            clause += ' AND id IN (SELECT value FROM json_each(?))'
+            params.append(json.dumps(list(allowed_ids)))
         params.append(k)
         rows = self.conn.execute(f"""
             SELECT * FROM nodes
@@ -1959,9 +2311,10 @@ class Vault:
             out.append(d)
         return out
 
+
     def _query_fast(self, q_blob: bytes, q_keywords: set, k: int,
                     session_id, weights: tuple, recency_lambda: float,
-                    now_ts) -> list | None:
+                    now_ts, allowed_ids=None) -> list | None:
         """
         Vectorized retrieval via cairn/index.py — exact same composite formula
         as the pure-Python loop in query_episodic. Returns None when numpy is
@@ -1988,6 +2341,10 @@ class Vault:
             return None         # any index fault → safe fallback
         if partial is None:
             return []
+        if allowed_ids is not None:
+            allowed_set = set(allowed_ids)
+            mask &= np.fromiter((nid in allowed_set for nid in self._index.ids),
+                                dtype=bool, count=len(self._index.ids))
         if not mask.any():
             return []
         _, _, w_kw, _ = weights
@@ -2015,7 +2372,7 @@ class Vault:
 
         ranked = sorted(
             ((float(scores[i]) + w_kw * kw_scores.get(i, 0.0), i) for i in cand),
-            key=lambda t: -t[0])[:k]
+            key=lambda t: (-t[0], idx.ids[t[1]]))[:k]
         if not ranked:
             return []
 
@@ -2041,6 +2398,7 @@ class Vault:
             d["score_import"]  = float(idx.imp[i])
             results.append(d)
         return results
+
 
     def related_across_sessions(self, question: str, k: int = 5) -> list:
         """

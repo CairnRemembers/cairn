@@ -3,7 +3,7 @@ tests/test_local_agent_reader.py — Claude Desktop / Cowork local-agent import.
 
 Synthetic transcript (no filesystem/MSIX dependency): proves the reader captures
 real user/agent turns, DROPS Cowork "brief mode" runtime nudges injected on the
-user channel (+ their acks), salience-gates bare pleasantries, and is idempotent.
+user channel (+ their acks), preserves nonempty pleasantries, and is idempotent.
 """
 from __future__ import annotations
 
@@ -88,7 +88,7 @@ def test_capture_filters_dedup(tmp_path, monkeypatch):
     # noise filtered
     assert not any("SendUserMessage" in t for t in texts)      # harness inject
     assert not any("Standing by" in t for t in texts)          # its ack
-    assert not any(t == "Hello" for t in texts)                # bare pleasantry
+    assert any(t == "Hello" for t in texts)                    # nonempty conversation
     assert not any("tool_result" in t for t in texts)          # tool echo not a turn
 
     # idempotent: a second pass writes nothing

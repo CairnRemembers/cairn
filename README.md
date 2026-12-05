@@ -2,7 +2,7 @@
 
 <!-- mcp-name: io.github.CairnRemembers/cairn-remembers -->
 
-[![License: BUSL-1.1](https://img.shields.io/badge/License-BUSL--1.1-blue.svg)](https://github.com/CairnRemembers/cairn/blob/v0.3.3/LICENSE)
+[![License: BUSL-1.1](https://img.shields.io/badge/License-BUSL--1.1-blue.svg)](https://github.com/CairnRemembers/cairn/blob/v0.4.0/LICENSE)
 ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue)
 ![PyPI](https://img.shields.io/pypi/v/cairn-remembers)
 ![Patent pending](https://img.shields.io/badge/patent-pending-orange)
@@ -12,20 +12,24 @@
 
 **Local-first episodic memory for AI agents — and for you.**
 
-<!-- hero image slots here: assets/cairn-hero.png (the galaxy — from the brand pass) -->
-
 A cairn is a stack of stones that marks a trail. This one marks the trail of your
 *thinking*: every decision, dead end, and reason becomes a node you — and any model —
 can find again, across sessions and across model generations.
 
 - **Local-first** — everything lives in one SQLite file at `~/.cairn/`. No cloud, no account, no telemetry.
-- **Model-agnostic** — any agent that runs a shell command or speaks MCP: Claude, GPT/Codex, Gemini, local models.
+- **Model-agnostic** — any agent that runs a shell command or speaks MCP: Claude, GPT/Codex, Gemini/Antigravity, local models.
 - **Append-only** — memories are voided, never deleted. The record is the record.
 - **Yours** — Cairn sends nothing off your machine. Your chat still goes to whatever model you chose, exactly as it would without Cairn — use a local model and nothing leaves at all.
 
 **Two ways in:**
-- 🧑 **A person setting this up?** Keep reading — [Quick start](#quick-start) takes about 5 minutes. Every option and fix: [QUICKSTART.md](https://github.com/CairnRemembers/cairn/blob/v0.3.3/QUICKSTART.md).
-- 🤖 **An AI agent installing Cairn for someone?** → [SETUP_FOR_AGENTS.md](https://github.com/CairnRemembers/cairn/blob/v0.3.3/SETUP_FOR_AGENTS.md) is written for you (install, consent, attribution).
+- 🧑 **A person setting this up?** Keep reading — [Quick start](#quick-start) takes about 5 minutes. Every option and fix: [QUICKSTART.md](https://github.com/CairnRemembers/cairn/blob/v0.4.0/QUICKSTART.md).
+- 🤖 **An AI agent installing Cairn for someone?** → [SETUP_FOR_AGENTS.md](https://github.com/CairnRemembers/cairn/blob/v0.4.0/SETUP_FOR_AGENTS.md) is written for you (install, consent, attribution).
+
+**New in 0.4.0:** [Cairn Workspace](#cairn-workspace) — Claude, Codex and Gemini in one
+local room · [Antigravity / Gemini capture](#antigravity--gemini) · [native Codex
+Desktop & CLI capture](#codex-desktop--cli-native-capture) · a [1-click Windows desktop
+app](#windows-desktop-app) with graceful in-app Restart · a much faster `orient`.
+Full list: [CHANGELOG.md](https://github.com/CairnRemembers/cairn/blob/v0.4.0/CHANGELOG.md).
 
 ---
 
@@ -36,32 +40,36 @@ Keep the decisions, reasons and unfinished work you want to return to. Cairn sto
 <table>
 <tr><th>Hub</th><th>Projects</th><th>Connections</th></tr>
 <tr>
-<td width="33%"><a href="docs/inside-cairn/clips/hub.mp4"><img src="docs/inside-cairn/posters/hub.jpg" alt="Cairn Hub preview" width="300"></a></td>
-<td width="33%"><a href="docs/inside-cairn/clips/projects.mp4"><img src="docs/inside-cairn/posters/projects.jpg" alt="Cairn Projects preview" width="300"></a></td>
-<td width="33%"><a href="docs/inside-cairn/clips/connections.mp4"><img src="docs/inside-cairn/posters/connections.jpg" alt="Cairn Connections preview" width="300"></a></td>
+<td width="33%"><a href="https://github.com/CairnRemembers/cairn/blob/v0.4.0/docs/inside-cairn/clips/hub.mp4"><img src="https://raw.githubusercontent.com/CairnRemembers/cairn/v0.4.0/docs/inside-cairn/posters/hub.jpg" alt="Cairn Hub preview" width="300"></a></td>
+<td width="33%"><a href="https://github.com/CairnRemembers/cairn/blob/v0.4.0/docs/inside-cairn/clips/projects.mp4"><img src="https://raw.githubusercontent.com/CairnRemembers/cairn/v0.4.0/docs/inside-cairn/posters/projects.jpg" alt="Cairn Projects preview" width="300"></a></td>
+<td width="33%"><a href="https://github.com/CairnRemembers/cairn/blob/v0.4.0/docs/inside-cairn/clips/connections.mp4"><img src="https://raw.githubusercontent.com/CairnRemembers/cairn/v0.4.0/docs/inside-cairn/posters/connections.jpg" alt="Cairn Connections preview" width="300"></a></td>
 </tr>
 <tr><td>Pick up unfinished work.</td><td>Keep related work together.</td><td>Explore linked memories.</td></tr>
 </table>
 
-[Explore all five demos and descriptions](docs/inside-cairn/README.md).
+[Explore all five demos and descriptions](https://github.com/CairnRemembers/cairn/blob/v0.4.0/docs/inside-cairn/README.md).
 
-- [Hub — 9 seconds](docs/inside-cairn/clips/hub.mp4)
-- [Projects — 18 seconds](docs/inside-cairn/clips/projects.mp4)
-- [Index — 6 seconds](docs/inside-cairn/clips/index.mp4)
-- [Live Feed — 14 seconds](docs/inside-cairn/clips/live-feed.mp4)
-- [Connections — 8 seconds](docs/inside-cairn/clips/connections.mp4)
+- [Hub — 9 seconds](https://github.com/CairnRemembers/cairn/blob/v0.4.0/docs/inside-cairn/clips/hub.mp4)
+- [Projects — 18 seconds](https://github.com/CairnRemembers/cairn/blob/v0.4.0/docs/inside-cairn/clips/projects.mp4)
+- [Index — 6 seconds](https://github.com/CairnRemembers/cairn/blob/v0.4.0/docs/inside-cairn/clips/index.mp4)
+- [Live Feed — 14 seconds](https://github.com/CairnRemembers/cairn/blob/v0.4.0/docs/inside-cairn/clips/live-feed.mp4)
+- [Connections — 8 seconds](https://github.com/CairnRemembers/cairn/blob/v0.4.0/docs/inside-cairn/clips/connections.mp4)
 
-Recorded in a local installation. Private text uses examples; controls and source attribution are retained. The filmed installation has not been verified against every control in release 0.3.3. [Demo descriptions and recording notes](docs/inside-cairn/README.md).
+Recorded in a local installation of release 0.3.3, before Cairn Workspace shipped. Private text uses examples; controls and source attribution are retained. The filmed installation has not been verified against every control in release 0.4.0. [Demo descriptions and recording notes](https://github.com/CairnRemembers/cairn/blob/v0.4.0/docs/inside-cairn/README.md).
+
 ---
 
 ## Contents
 - [Quick start](#quick-start)
 - [Wire up your AI](#wire-up-your-ai)
+- [Cairn Workspace](#cairn-workspace)
+- [Windows desktop app](#windows-desktop-app)
 - [What you get](#what-you-get)
 - [Advanced install](#advanced-install)
 - [Multiple accounts](#multiple-accounts)
 - [What to back up](#what-to-back-up)
 - [Common commands](#common-commands)
+- [Security](#security)
 - [License](#license)
 
 ---
@@ -144,7 +152,7 @@ and 🖥️ `python -X utf8 -m cairn doctor` shows **✓ capture**.
 *Optional — native tools:* Claude Code can already read the vault by running `cairn`
 commands in its shell. For native `cairn_*` tools instead, register the MCP server
 user-wide, pointing at the Python that can `import cairn` (a bare `python` that can't
-is the #1 failure — [prove the path first, QUICKSTART §6a](https://github.com/CairnRemembers/cairn/blob/v0.3.3/QUICKSTART.md#6a--tools-via-mcp)):
+is the #1 failure — [prove the path first, QUICKSTART §6a](https://github.com/CairnRemembers/cairn/blob/v0.4.0/QUICKSTART.md#6a--tools-via-mcp)):
 ```bash
 claude mcp add --scope user cairn -- <full-path-to-python> -X utf8 -m cairn mcp
 ```
@@ -155,7 +163,7 @@ claude mcp add --scope user cairn -- <full-path-to-python> -X utf8 -m cairn mcp
    Captures turns live as Codex fires `notify` (deduped by turn id). For a comprehensive
    sweep of everything on disk, run 🖥️ `python -X utf8 -m cairn import codex-sessions --apply` anytime.
 2. **Tools** 📄 — add to `~/.codex/config.toml`, then fully restart Codex
-   ([full §6 walk-through](https://github.com/CairnRemembers/cairn/blob/v0.3.3/QUICKSTART.md#6--use-cairn-from-codex)):
+   ([full §6 walk-through](https://github.com/CairnRemembers/cairn/blob/v0.4.0/QUICKSTART.md#6--use-cairn-from-codex)):
 ```toml
 [mcp_servers.cairn]
 command = "<full-path-to-python>"
@@ -165,28 +173,64 @@ tool_timeout_sec = 120
 default_tools_approval_mode = "approve"
 ```
 3. **Habit** 📄 — create `~/.codex/AGENTS.md` and paste the memory protocol from
-   [QUICKSTART §6c](https://github.com/CairnRemembers/cairn/blob/v0.3.3/QUICKSTART.md#6--use-cairn-from-codex) so Codex orients, fetches,
+   [QUICKSTART §6c](https://github.com/CairnRemembers/cairn/blob/v0.4.0/QUICKSTART.md#6--use-cairn-from-codex) so Codex orients, fetches,
    and notes **unprompted**. *(Needs piece 2 — the protocol calls those tools.)*
 
 ✅ **Done when:** 🖥️ `python -X utf8 -m cairn codex-hook status` prints **INSTALLED**,
 and 💬 a Codex chat answers *"call cairn_orient"* with a digest (with piece 3, its first
-reply starts `[cairn: oriented — N]`).
+reply starts `[cairn: oriented — N nodes]`).
 ⚠️ *Honest note:* `cairn doctor` structurally detects Codex MCP registration (the
 `[mcp_servers.cairn]` block), but it does not prove the server launches or that the notify
 hook captures — the checks above are the real proof of those.
+
+#### Codex Desktop & CLI native capture
+*New in 0.4.0, optional.* Besides `notify`, Cairn can read Codex's own append-only
+session record through Codex's lifecycle hooks, for both the **Codex Desktop app** and
+the **Codex CLI**. Each turn is read from its last acknowledged position, so a missed or
+re-fired hook never double-writes; subagent threads are left out, oversized records are
+skipped and counted rather than guessed at, and new tool-call nodes are labelled
+`codex-tool` instead of an invented model name. Register the entry point as a **Stop**
+hook (and, for diagnostics only, a **PostToolUse** hook) in Codex's hook settings — Codex
+asks you to review and trust each hook before it runs:
+```bash
+<full-path-to-python> -X utf8 -m cairn.codex_hook --event Stop
+<full-path-to-python> -X utf8 -m cairn.codex_hook --event PostToolUse
+```
+Every orient then prints one **Codex native capture** health line (last evidenced write,
+failures and partials in the last 24 h), so a silent capture outage can't hide.
+
+### Antigravity / Gemini
+*New in 0.4.0.* Google Antigravity (Gemini) gets **capture plus an orient at session
+start** through its own hook file:
+```bash
+python -X utf8 -m cairn.antigravity_hook install     # adds Cairn's entry to ~/.gemini/config/hooks.json
+python -X utf8 -m cairn.antigravity_hook status      # INSTALLED? capture muted? debug-log tail
+python -X utf8 -m cairn.antigravity_hook uninstall   # removes only Cairn's entry
+```
+`install` keeps any hooks you already have (and backs the file up first). The hooks are
+fail-open and time-boxed: a session-start hook injects a bounded Cairn orient, and a
+stop hook files the conversation's new steps, deduped by step, under the **Gemini**
+galaxy (override with `CAIRN_ACCOUNT`). `CAIRN_CAPTURE=0` and `cairn capture off` mute it
+like every other wire. For the `cairn_*` tools inside Antigravity, add the same MCP
+server (`<full-path-to-python> -X utf8 -m cairn mcp`) in Antigravity's MCP settings.
+
+✅ **Done when:** `antigravity_hook status` prints **INSTALLED** and a new Antigravity
+conversation opens with Cairn's orient.
 
 ### Claude Desktop / Cursor — one paste
 📄 Add to `claude_desktop_config.json` (or Cursor's MCP settings), then restart the app:
 ```json
 {
   "mcpServers": {
-    "cairn": { "command": "python", "args": ["-X", "utf8", "-m", "cairn", "mcp"] }
+    "cairn": { "command": "<full-path-to-python>", "args": ["-X", "utf8", "-m", "cairn", "mcp"] }
   }
 }
 ```
 That's the **tools** wire — search, fetch, wander, note from inside the chat. These
 surfaces have **no ambient capture**; what you ask the AI to `cairn_note` is what lands.
-*(If the app can't find Python, use the full path of the Python that installed Cairn.)*
+*(`<full-path-to-python>` is the Python that installed Cairn — on Windows use forward
+slashes or escaped backslashes. A bare `python` that can't `import cairn` is the #1
+failure; [prove the path first](https://github.com/CairnRemembers/cairn/blob/v0.4.0/QUICKSTART.md#6a--tools-via-mcp).)*
 
 ✅ **Done when:** `doctor` shows **✓ MCP — registered in Claude Desktop config**
 (Desktop), or 💬 the *"call cairn_orient"* smoke test answers (Cursor).
@@ -197,7 +241,86 @@ surfaces have **no ambient capture**; what you ask the AI to `cairn_note` is wha
 - **Wiring is one-time.** New chats just remember — you never activate per chat. `orient` *reads* memory; it never switches anything on. Scope varies by wire: Claude Code hooks are machine-wide (or one project via `cairn connect`); Desktop/Cursor and Codex live in each app's own config, per account.
 - **Only NEW chats pick up new wiring** — finish wiring, then open a fresh chat. (Long-lived MCP clients re-read the tools only on a full restart.)
 - **Privacy controls:** skip one chat — `CAIRN_CAPTURE=0` in that shell (PowerShell `$env:CAIRN_CAPTURE="0"` · cmd `set CAIRN_CAPTURE=0` · bash `export CAIRN_CAPTURE=0`) · pause everywhere: `cairn capture off` / `on` · secrets scrubbed before write (append-only, fail-closed).
-- **Undo:** `cairn disconnect [--global]` · `cairn codex-hook uninstall` · re-run `cairn setup` to review.
+- **Undo:** `cairn disconnect [--global]` · `cairn codex-hook uninstall` · `python -X utf8 -m cairn.antigravity_hook uninstall` · re-run `cairn setup` to review.
+
+---
+
+## Cairn Workspace
+
+**A local-first room where Claude, Codex and Gemini work together on your project, with
+you in charge.** Cairn Workspace ships inside Cairn 0.4.0 (bundle 1.5.0) and opens from
+the **Workspace** button in the top header of Cairn Garden — the same dashboard, no separate install.
+
+```bash
+cairn dashboard          # → http://127.0.0.1:7331/garden, then click Workspace in the header
+```
+
+<a href="https://raw.githubusercontent.com/CairnRemembers/cairn/v0.4.0/docs/inside-cairn/posters/workspace.png"><img src="https://raw.githubusercontent.com/CairnRemembers/cairn/v0.4.0/docs/inside-cairn/posters/workspace.png" alt="Cairn Workspace with Codex, Claude and Gemini as teammates in one chat" width="720"></a>
+
+*Illustrative multi-agent Cairn Workspace conversation. The messages are examples, not
+a recorded session.*
+
+> **Platform:** Cairn Workspace is tested on Windows. macOS/Linux support is partial
+> in 0.4.0.
+
+- **Living Stones.** Each teammate is a stone in the sidebar with its own rock, color,
+  role and working instructions. The Workspace card shows which engine CLIs Cairn found
+  (`claude`, `codex`, `gemini`) — Cairn uses the CLIs you already have and never downloads
+  an engine. Nothing runs until you press **Start workspace**.
+- **Read-only by default.** A fresh chat can read and answer but can't change files;
+  you can let one teammate edit, one chat at a time, inside one project folder you tick.
+  Nothing goes to an engine until you press **Send**, and every message is saved locally
+  before it is delivered.
+- **Baton handoffs.** With **Collaborate** on, a teammate can end its reply with
+  `NEXT: Codex` (or `NEXT: ALL`) to pass the turn; a slim *Claude → Codex · Hop 2* row
+  shows each handoff, a bar offers **Stop**, and a handoff limit pauses long chains.
+- **Live context meters.** Each teammate shows how full its own context window is (or
+  the raw token count when the engine reports no window — never a made-up %). Near the
+  limit, Cairn offers **Hand off now** to a fresh seat with the same teammate, folder and
+  access, or **Stay seated**.
+- **Seat Trust Tiers.** Mark each teammate **Trusted Peer**, **Advisory / Contributor**
+  or **Sandbox / Observer**. Advisory words reach the others with a note to verify them;
+  Sandbox words are never quoted to the others. A silent fallback to a smaller model is
+  badged **Fallback → Advisory**. Turn the whole guard on or off in Preferences.
+- **Fresh or linked chats.** Start a fresh CLI chat (with a copyable resume command), or
+  link a chat already open in Claude, Codex Desktop or Antigravity.
+- **Pop out.** Open the Workspace in its own window beside Garden (allow pop-ups for
+  Cairn's local address).
+- **One-click navigation.** Header plaques jump between **Garden**, the **Brain** (the
+  galaxy map) and **Workspace**; leaving the Workspace never stops it — **Stop workspace**
+  does.
+
+---
+
+## Windows desktop app
+
+Make Cairn a one-click app on Windows:
+
+```powershell
+.\install.ps1 -DesktopShortcut
+```
+
+Installed with pip instead of from a source checkout? Run this after installing Cairn,
+with the Python that has Cairn:
+
+```powershell
+python -m cairn.desktop_launcher --install-shortcut
+```
+
+Either command creates (or updates) a **Cairn** shortcut on your Desktop with Cairn's
+icon — it installs nothing else. The shortcut starts the dashboard if it isn't running
+and opens Garden as its own app window in Microsoft Edge or Google Chrome, with a dark
+title bar.
+
+**Graceful Restart.** Garden's header has a **Restart** button. It restarts Cairn in
+place; if Cairn Workspace is running it asks first, stops the Workspace cleanly, and
+does not restart if that stop can't be verified. Restart accepts only same-origin
+requests from this machine. The same restart from a terminal:
+
+```bash
+python -m cairn.desktop_launcher --restart                    # refuses while Workspace is running
+python -m cairn.desktop_launcher --restart --stop-workspace   # stop Workspace cleanly, then restart
+```
 
 ---
 
@@ -291,13 +414,21 @@ One folder: your vault at **`~/.cairn/`** (that's `cairn.db` — your actual mem
 
 `orient` · `note` · `fetch` · `wander` · `query` · `read` (any node in full) · `dashboard` · `doctor` · `setup` · `connect` / `disconnect` / `capture` · `account` · `backfill` · `sleep` (the maintenance cycle — you run it) · `edges` · `book` · `import`
 
-Full reference with every option: [QUICKSTART.md](https://github.com/CairnRemembers/cairn/blob/v0.3.3/QUICKSTART.md).
+Full reference with every option: [QUICKSTART.md](https://github.com/CairnRemembers/cairn/blob/v0.4.0/QUICKSTART.md).
+
+---
+
+## Security
+
+Found a vulnerability? Please report it privately, not in a public issue. See
+[SECURITY.md](https://github.com/CairnRemembers/cairn/blob/v0.4.0/SECURITY.md) for how to
+report it and what's in scope.
 
 ---
 
 ## License
 
-**Free for personal and non-commercial use** under the [Business Source License 1.1](https://github.com/CairnRemembers/cairn/blob/v0.3.3/LICENSE) — read it, run it, modify it, self-host it. **Commercial or business use requires a commercial license** — email **licensing@cairnremembers.com**. Source-available (not OSI "open source"); each release converts to the permissive MIT License on the Change Date in its LICENSE.
+**Free for individual use, including paid work, and for noncommercial use** under the [Business Source License 1.1](https://github.com/CairnRemembers/cairn/blob/v0.4.0/LICENSE). You can read, test, modify, and redistribute Cairn under that license. A for-profit business rollout to two or more people, a product or service that includes or runs Cairn for external users, or a hosted Cairn service needs a commercial license for production use before the Change License takes effect. See the [license decision guide](https://github.com/CairnRemembers/cairn/blob/v0.4.0/LICENSE_GUIDE.md) for examples or email **licensing@cairnremembers.com**. Cairn is source-available, not OSI open source. Each version converts to MIT on its stated Change Date or the fourth anniversary of that version's first public distribution, whichever comes first.
 
 Patent pending — a U.S. provisional patent application covering Cairn's core mechanisms was filed 2026-07-07. **Cairn Remembers™** is a trademark of James Wescott Maitland IV.
 

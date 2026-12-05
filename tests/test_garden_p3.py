@@ -86,11 +86,6 @@ def _set_community(vault, node_id: str, community: str):
     vault.conn.commit()
 
 
-def _set_ts(vault, node_id: str, ts: str):
-    vault.conn.execute("UPDATE nodes SET timestamp=? WHERE id=?", (ts, node_id))
-    vault.conn.commit()
-
-
 # ── 1. TOPICS: named communities → Index ──────────────────────────────────────
 
 class TestTopics:
@@ -202,14 +197,12 @@ class TestBookOrdering:
         }), encoding="utf-8")
         from cairn.book import book_data
         a = vault.write(MicroNode(session="s", kind="decision", query="old a",
-                                  model="test", tags=["alpha"]))
-        _set_ts(vault, a.id, _iso_days_ago(5))
+                                  model="test", tags=["alpha"], timestamp=_iso_days_ago(5)))
         # a NEW tool_call on alpha must NOT count as a human touch
         tc = vault.write(MicroNode(session="s", kind="tool_call", query="plumb",
                                    model="test", tags=["alpha"]))
         b = vault.write(MicroNode(session="s", kind="decision", query="fresh b",
-                                  model="test", tags=["beta"]))
-        _set_ts(vault, b.id, _iso_days_ago(1))
+                                  model="test", tags=["beta"], timestamp=_iso_days_ago(1)))
         d = book_data(vault)
         order = [p["tag"] for p in d["projects"]]
         assert order.index("beta") < order.index("alpha"), \
@@ -228,19 +221,16 @@ class TestBookOrdering:
         for i in range(3):
             n = vault.write(MicroNode(session=f"s{i % 2}", kind="insight",
                                       query=f"w{i}", model="test",
-                                      tags=["acme"]))
-            _set_ts(vault, n.id, _iso_days_ago(3 + (i % 2)))
+                                      tags=["acme"], timestamp=_iso_days_ago(3 + (i % 2))))
         for i in range(3):
             n = vault.write(MicroNode(session=f"s{i % 2}", kind="insight",
                                       query=f"ws{i}", model="test",
-                                      tags=["acmes"]))
-            _set_ts(vault, n.id, _iso_days_ago(3 + (i % 2)))
+                                      tags=["acmes"], timestamp=_iso_days_ago(3 + (i % 2))))
         # a fresher small family: 6 nodes, newer, same 2x2 spread
         for i in range(6):
             n = vault.write(MicroNode(session=f"s{i % 2}", kind="insight",
                                       query=f"g{i}", model="test",
-                                      tags=["golfclub"]))
-            _set_ts(vault, n.id, _iso_days_ago(1 + (i % 2)))
+                                      tags=["golfclub"], timestamp=_iso_days_ago(1 + (i % 2))))
         # machine strata with mass must NEVER appear
         for i in range(6):
             vault.write(MicroNode(session="s", kind="insight",
@@ -278,12 +268,10 @@ class TestVolumeDrillIn:
         for i in range(3):
             n = vault.write(MicroNode(session="import-s1",
                                       kind="conversation_turn",
-                                      query=f"turn {i}", model="claude"))
-            _set_ts(vault, n.id, _iso_days_ago(10 - i))
+                                      query=f"turn {i}", model="claude", timestamp=_iso_days_ago(10 - i)))
         n2 = vault.write(MicroNode(session="import-s2",
                                    kind="conversation_turn",
-                                   query="newer convo", model="claude"))
-        _set_ts(vault, n2.id, _iso_days_ago(1))
+                                   query="newer convo", model="claude", timestamp=_iso_days_ago(1)))
         vault.conn.execute(
             "UPDATE sessions SET account='claudeA' WHERE id LIKE 'import-%'")
         vault.conn.commit()
@@ -354,8 +342,7 @@ class TestJustLanded:
         ids = []
         for i in range(14):
             n = vault.write(MicroNode(session="s", kind="insight",
-                                      query=f"n{i}", model="test"))
-            _set_ts(vault, n.id, _iso_days_ago(14 - i))
+                                      query=f"n{i}", model="test", timestamp=_iso_days_ago(14 - i)))
             ids.append(n.id)
         handlers = _app_handlers(garden, vault)
         res = handlers["/api/garden/justlanded"]()

@@ -84,6 +84,10 @@ def maker_for_session(session_id: str) -> str:
     sid = str(session_id or "")
     if sid.startswith("codex-") or sid.startswith("mcp-codex"):
         return "GPT"
+    # Google Antigravity: hook capture (antigravity-<conversationId>) and its MCP
+    # client (clientInfo "antigravity-client" -> mcp-antigravity-client-<date>).
+    if sid.startswith("antigravity-") or sid.startswith("mcp-antigravity"):
+        return "Gemini"
     if sid.startswith("import-"):
         parts = sid.split("-")
         m = maker_of(parts[1]) if len(parts) >= 2 else "Unknown"
@@ -282,6 +286,18 @@ def _desktop_store_roots() -> list:
                 roots.append(p)
         except Exception:
             pass
+    # Current Windows Desktop builds keep app data in %LOCALAPPDATA%\Claude-Data\
+    # claude_<id>\claude-code-sessions (the old Packages/APPDATA roots are gone).
+    # Same <accountUuid>/<orgUuid>/local_*.json layout; the exact+unique match
+    # rule above still applies across every root.
+    if local:
+        try:
+            for data in sorted(Path(local, "Claude-Data").glob("claude_*")):
+                p = data / "claude-code-sessions"
+                if p.is_dir():
+                    roots.append(p)
+        except Exception:
+            pass
     # macOS: Claude Desktop files code sessions under Application Support.
     # No packaged-reparse quirk on mac, so a single path. .is_dir() below
     # filters it out on Windows/Linux, so appending it is cross-platform-safe
@@ -314,6 +330,66 @@ def _slug_for_account_uuid(account_uuid: str) -> "str | None":
     return None
 
 
+class DesktopStoreIncomplete(Exception):
+    """A Desktop session store could not be enumerated or read completely, or a file
+    that could hold the id would not parse, so no match in it can be called unique."""
+
+
+_DESKTOP_FILE_MAX = 1 << 20   # bytes; real metadata files are at most ~75 KB (Oct 2026)
+# A JSON string can spell the id's characters (0-9, a-f, A-F, '-') as 0-9,
+# a-f, A-F or -. A file whose COMPLETE bytes hold neither the
+# id nor any such escape cannot carry it as a value, so only the others need parsing.
+_ID_ESCAPES = re.compile(rb"\\u00(?:3[0-9]|[46][1-6]|2[dD])")
+
+
+def _no_duplicate_keys(pairs):
+    keys = [k for k, _ in pairs]
+    if len(keys) != len(set(keys)):
+        raise ValueError("duplicate JSON key")
+    return dict(pairs)
+
+
+def desktop_session_matches(sid: str, roots) -> list:
+    """Every Desktop session file <root>/<accountUuid>/<orgUuid>/local_*.json whose
+    TOP-LEVEL cliSessionId equals `sid`, as (account_uuid, org_uuid, path) tuples.
+    Strict, so that one match can be called unique: every such file is read in full
+    (at most _DESKTOP_FILE_MAX bytes), and any that could hold the id must be UTF-8
+    JSON with no duplicate keys and a top-level object whose sessionId equals its
+    filename. ANY enumeration, read or parse failure raises DesktopStoreIncomplete;
+    nothing is skipped, because a file we could not read might be a second match."""
+    needle = sid.encode("utf-8")
+    matches = []
+    for root in roots:
+        try:
+            for acct in sorted(os.scandir(root), key=lambda e: e.name):
+                if not acct.is_dir(follow_symlinks=False):
+                    continue
+                for org in sorted(os.scandir(acct.path), key=lambda e: e.name):
+                    if not org.is_dir(follow_symlinks=False):
+                        continue
+                    for f in sorted(os.scandir(org.path), key=lambda e: e.name):
+                        if not (f.name.startswith("local_") and f.name.endswith(".json")):
+                            continue
+                        if not f.is_file(follow_symlinks=False):
+                            raise DesktopStoreIncomplete("not a regular file: " + f.path)
+                        with open(f.path, "rb") as fh:
+                            raw = fh.read(_DESKTOP_FILE_MAX + 1)
+                        if len(raw) > _DESKTOP_FILE_MAX:
+                            raise DesktopStoreIncomplete("too large to parse: " + f.path)
+                        if needle not in raw and not _ID_ESCAPES.search(raw):
+                            continue   # its complete bytes cannot spell the id
+                        obj = json.loads(raw.decode("utf-8"), object_pairs_hook=_no_duplicate_keys)
+                        if not isinstance(obj, dict) or obj.get("sessionId") != f.name[:-5]:
+                            raise DesktopStoreIncomplete("incoherent session file: " + f.path)
+                        if obj.get("cliSessionId") == sid:
+                            matches.append((acct.name, org.name, Path(f.path)))
+        except DesktopStoreIncomplete:
+            raise
+        except (OSError, ValueError, RecursionError) as exc:
+            raise DesktopStoreIncomplete(f"{type(exc).__name__} reading {root}") from exc
+    return matches
+
+
 def desktop_account(session_id: str) -> "dict | None":
     """Claude Desktop per-session PROOF. Find the desktop session file whose
     cliSessionId == the cairn session id and return the account it is filed
@@ -325,7 +401,10 @@ def desktop_account(session_id: str) -> "dict | None":
     sid = str(session_id or "").strip()
     if sid in _DESKTOP_MEMO:
         return _DESKTOP_MEMO[sid]
-    res = _desktop_account_uncached(sid)
+    try:
+        res = _desktop_account_uncached(sid)
+    except DesktopStoreIncomplete:
+        return None   # no proof NOW; not memoised, so a transient read failure never sticks
     _DESKTOP_MEMO[sid] = res
     return res
 
@@ -335,33 +414,11 @@ def _desktop_account_uncached(sid: str) -> "dict | None":
     # ids never appear as a Desktop cliSessionId, so skip the scan for them.
     if len(sid) != 36 or sid.count("-") != 4:
         return None
-    # tolerate optional whitespace: real Desktop files are minified, but stay
-    # robust if a future build pretty-prints the JSON.
-    pat = re.compile('"cliSessionId"\\s*:\\s*"' + re.escape(sid) + '"')
-    matches = []
-    try:
-        files = []
-        for root in _desktop_store_roots():
-            files.extend(root.glob("*/*/local_*.json"))
-        # newest first: the live session's file is the freshest, so the common
-        # case matches on the first read; the full scan only guards uniqueness.
-        try:
-            files.sort(key=lambda p: p.stat().st_mtime, reverse=True)
-        except Exception:
-            pass
-        for f in files:
-            try:
-                head = f.read_text(encoding="utf-8", errors="ignore")[:8192]
-            except Exception:
-                continue
-            if pat.search(head):
-                # <root>/<accountUuid>/<orgUuid>/local_*.json
-                matches.append((f.parent.parent.name, f.parent.name))
-    except Exception:
-        return None
-    uniq = {a for a, _ in matches}
+    # strict shared reader; an incomplete store raises DesktopStoreIncomplete (see desktop_account)
+    matches = desktop_session_matches(sid, _desktop_store_roots())
+    uniq = {a for a, _, _ in matches}
     if len(uniq) != 1:
         return None
-    acct, org = matches[0]
+    acct, org, _ = matches[0]
     slug = _slug_for_account_uuid(acct) or ("claude-" + acct[:8])
     return {"slug": slug, "account_uuid": acct, "org_uuid": org}

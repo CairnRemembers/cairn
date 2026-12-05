@@ -24,10 +24,10 @@ import cairn.accounts as acctmod
 from cairn.vault import (_live_account, _live_account_locked, _live_harness,
                          _resolve_account)
 
-SLAP = "a1a1a1a1-0000-4000-8000-000000000001"
-SING = "b2b2b2b2-0000-4000-8000-000000000002"
-ORG_L = "c3c3c3c3-0000-4000-8000-000000000003"
-ORG_S = "d4d4d4d4-0000-4000-8000-000000000004"
+ACCT_A = "a1a1a1a1-0000-4000-8000-000000000001"
+ACCT_B = "b2b2b2b2-0000-4000-8000-000000000002"
+ORG_A = "c3c3c3c3-0000-4000-8000-000000000003"
+ORG_B = "d4d4d4d4-0000-4000-8000-000000000004"
 
 
 def _desktop_root(home: Path) -> Path:
@@ -82,7 +82,7 @@ def test_env_wins_over_everything(monkeypatch):
 
 
 def test_env_validated_locks_unknown_labels_only(tmp_path, monkeypatch):
-    _write_accounts(tmp_path, {"corp": SING})
+    _write_accounts(tmp_path, {"corp": ACCT_B})
     monkeypatch.setenv("CAIRN_ACCOUNT", "corp")
     assert _resolve_account("x") == ("corp", True)          # known slug -> locked
     monkeypatch.setenv("CAIRN_ACCOUNT", "typoacct")
@@ -102,8 +102,8 @@ def test_mcp_codex_routes_through_channel():
 # ── rung 3: Desktop proof ─────────────────────────────────────────────────────
 def test_desktop_proof_locks(tmp_path):
     sid = "e5e5e5e5-0000-4000-8000-000000000005"
-    _write_accounts(tmp_path, {"acme": SLAP, "corp": SING})
-    _mk_desktop(tmp_path, SLAP, ORG_L, sid)
+    _write_accounts(tmp_path, {"acme": ACCT_A, "corp": ACCT_B})
+    _mk_desktop(tmp_path, ACCT_A, ORG_A, sid)
     acctmod._DESKTOP_MEMO.clear()
     assert _resolve_account(sid) == ("acme", True)
 
@@ -111,10 +111,10 @@ def test_desktop_proof_locks(tmp_path):
 def test_desktop_proof_beats_stale_cli_login(tmp_path):
     # Desktop file says acme; single-slot ~/.claude.json (stale) says corp.
     sid = "e5e5e5e5-0000-4000-8000-000000000005"
-    _write_accounts(tmp_path, {"acme": SLAP, "corp": SING})
-    _mk_desktop(tmp_path, SLAP, ORG_L, sid)
+    _write_accounts(tmp_path, {"acme": ACCT_A, "corp": ACCT_B})
+    _mk_desktop(tmp_path, ACCT_A, ORG_A, sid)
     (tmp_path / ".claude.json").write_text(json.dumps(
-        {"oauthAccount": {"accountUuid": SING, "emailAddress": "si@x.com"}}))
+        {"oauthAccount": {"accountUuid": ACCT_B, "emailAddress": "account-b@example.com"}}))
     acctmod._DESKTOP_MEMO.clear(); acctmod._IDENTITY_MEMO.clear()
     assert _resolve_account(sid) == ("acme", True)      # proof wins over stale CLI
 
@@ -122,16 +122,16 @@ def test_desktop_proof_beats_stale_cli_login(tmp_path):
 # ── rung 4: login-id, guarded by single-vs-multi account ──────────────────────
 def test_login_id_unlocked_on_multi_account(tmp_path):
     # two Claude accounts -> multi -> CLI login-id LABELS but does not LOCK
-    _write_accounts(tmp_path, {"acme": SLAP, "corp": SING})
+    _write_accounts(tmp_path, {"acme": ACCT_A, "corp": ACCT_B})
     (tmp_path / ".claude.json").write_text(json.dumps(
-        {"oauthAccount": {"accountUuid": SING, "emailAddress": "si@x.com"}}))
+        {"oauthAccount": {"accountUuid": ACCT_B, "emailAddress": "account-b@example.com"}}))
     acctmod._IDENTITY_MEMO.clear()
     assert _resolve_account("uuid-no-desktop-file-here") == ("corp", False)
 
 
 def test_login_id_locked_on_single_account(tmp_path):
     (tmp_path / ".claude.json").write_text(json.dumps(
-        {"oauthAccount": {"accountUuid": SING, "emailAddress": "dev@x.com"}}))
+        {"oauthAccount": {"accountUuid": ACCT_B, "emailAddress": "developer@example.com"}}))
     (tmp_path / "me.json").unlink()   # no handle
     vaultmod._ACCOUNT_MEMO.clear(); acctmod._IDENTITY_MEMO.clear()
     acct, locked = _resolve_account("uuid")
@@ -154,7 +154,7 @@ def test_handle_is_default_when_login_id_missing():
 
 
 def test_handle_disarmed_on_multi_account(tmp_path):
-    _write_accounts(tmp_path, {"acme": SLAP, "corp": SING})   # multi
+    _write_accounts(tmp_path, {"acme": ACCT_A, "corp": ACCT_B})   # multi
     # no ~/.claude.json -> login-id misses; the machine-global handle must NOT fire
     assert _resolve_account("claude-session-1") == (None, False)    # the handle bug is dead
 
@@ -167,7 +167,7 @@ def test_no_config_no_account(tmp_path):
 
 # ── the write rule: locked never overwritten by a guess; proof heals a guess ──
 def test_locked_label_survives_a_later_guess(tmp_path, monkeypatch):
-    _write_accounts(tmp_path, {"acme": SLAP})
+    _write_accounts(tmp_path, {"acme": ACCT_A})
     v = vaultmod.Vault(db_path=tmp_path / "w.db")
     monkeypatch.setenv("CAIRN_ACCOUNT", "acme")          # validated -> locked
     v.write(vaultmod.MicroNode(session="s1", kind="conversation_turn",
@@ -186,15 +186,15 @@ def test_desktop_proof_upgrades_unlocked_guess(tmp_path):
     # the timing-race heal: first write (no desktop file) is an unlocked login-id
     # guess; when the Desktop file appears, a later write upgrades to locked proof.
     sid = "e5e5e5e5-0000-4000-8000-000000000005"
-    _write_accounts(tmp_path, {"acme": SLAP, "corp": SING})   # multi
+    _write_accounts(tmp_path, {"acme": ACCT_A, "corp": ACCT_B})   # multi
     (tmp_path / ".claude.json").write_text(json.dumps(
-        {"oauthAccount": {"accountUuid": SING, "emailAddress": "si@x.com"}}))
+        {"oauthAccount": {"accountUuid": ACCT_B, "emailAddress": "account-b@example.com"}}))
     v = vaultmod.Vault(db_path=tmp_path / "u.db")
     v.write(vaultmod.MicroNode(session=sid, kind="conversation_turn",
                                query="hi", speaker="user", model="human"))
     row = v.conn.execute("SELECT account, account_locked FROM sessions WHERE id=?", (sid,)).fetchone()
     assert (row["account"], row["account_locked"]) == ("Corp", 0)   # provisional guess (stored canonical)
-    _mk_desktop(tmp_path, SLAP, ORG_L, sid)
+    _mk_desktop(tmp_path, ACCT_A, ORG_A, sid)
     acctmod._DESKTOP_MEMO.clear()
     v.write(vaultmod.MicroNode(session=sid, kind="conversation_turn",
                                query="more", speaker="user", model="human"))

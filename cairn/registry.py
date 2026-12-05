@@ -50,8 +50,11 @@ def rows(vault) -> dict:
     out: dict = {}
     for r in vault.conn.execute("""
             SELECT output_preview, timestamp FROM nodes
-            WHERE status='active' AND tags LIKE '%"registry-row"%'
-            ORDER BY timestamp ASC"""):
+            WHERE rowid IN (
+                SELECT rowid FROM nodes
+                WHERE status='active' AND tags LIKE '%"registry-row"%'
+                  AND session IN ('registry', 'project-registry'))
+            ORDER BY timestamp ASC, rowid ASC"""):
         m = _BLOB.search(r["output_preview"] or "")
         if not m:
             continue
@@ -66,7 +69,7 @@ def rows(vault) -> dict:
     return out
 
 
-def _write_row(vault, state: dict, line: str):
+def _write_row(vault, state: dict, line: str, *, commit=True):
     from cairn.vault import MicroNode
     body = f"{line}\n<registry-json>{json.dumps(state, ensure_ascii=False)}</registry-json>"
     return vault.write(MicroNode(
@@ -76,12 +79,12 @@ def _write_row(vault, state: dict, line: str):
         output_preview=body,
         model=state.get("by") or "registry",
         tags=["registry", "registry-row", f"proj:{state['slug']}"],
-    ))
+    ), commit=commit)
 
 
 def propose(vault, name: str, aliases: list | None = None,
             evidence: int = 0, span: str = "", code: str = "",
-            why: str = "", by: str = "agent", account: str = "") -> str | None:
+            why: str = "", by: str = "agent", account: str = "", *, review=None, description='', query_aliases=None, commit=True) -> str | None:
     """Append a PROPOSED row. Refuses (returns None) when the slug already
     has a registry row or is already a declared project — proposals never
     shout over existing state."""
@@ -100,9 +103,13 @@ def propose(vault, name: str, aliases: list | None = None,
              "evidence": int(evidence), "span": span[:60], "code": code[:160],
              "why": why[:300], "by": by, "account": account,
              "proposed_at": _now()}
+    if description:state['description']=description
+    if query_aliases:state['query_aliases']=list(query_aliases)
+    if review is not None:
+        state['review'] = review
     line = (f"REGISTRY {slug} — proposed — {name}"
             f" ({evidence} notes{', ' + span if span else ''}) — {why[:120]}")
-    return _write_row(vault, state, line).id
+    return _write_row(vault, state, line, commit=commit).id
 
 
 def act(vault, slug: str, action: str, reason: str = "",
@@ -123,6 +130,28 @@ def act(vault, slug: str, action: str, reason: str = "",
     line = (f"REGISTRY {slug} — {state['status']} by {by}"
             f"{' — ' + reason[:120] if reason else ''}")
     _write_row(vault, state, line)
+    return state
+
+
+def rename_proposal(vault, slug: str, name: str, by: str = 'human') -> dict | None:
+    """Owner display-name correction; stable slug, aliases and evidence survive."""
+    cur = rows(vault).get(slug)
+    if not cur or cur.get('status') not in ('proposed', 'revived'):
+        return None
+    if not isinstance(name, str) or not 1 <= len(name.strip()) <= 80:
+        return None
+    from cairn import triage, garden
+    name = name.strip()
+    if triage._project_name_guard(name):
+        raise ValueError('That name belongs to or overlaps an existing project. Choose a distinct name.')
+    declared_names = [str(v[0]).casefold() for v in garden.PROJECTS.values() if v]
+    other_names = [str(v.get('name', '')).casefold() for k, v in rows(vault).items() if k != slug]
+    if name.casefold() in declared_names + other_names:
+        raise ValueError('Another project or proposal already uses that name. Choose a distinct name.')
+    state = dict(cur); state.pop('as_of', None)
+    state['name'] = name.strip()
+    state['last_action'] = dict(action='rename', by=by, at=_now())
+    _write_row(vault, state, f"REGISTRY {slug} — proposal renamed by {by} to {state['name']}")
     return state
 
 

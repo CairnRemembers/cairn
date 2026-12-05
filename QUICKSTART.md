@@ -62,15 +62,25 @@ One glance confirms everything's in place — package, dependencies, the vault, 
 embedder, capture scope. It ends with **`all set.`** when you're good. Run it any
 time something feels off; it's always the first move.
 
+Two lines are worth knowing by name:
+- **`AUDIT`** — the **last nightly audit report**, read-only (`LAST NIGHTLY REPORT (not a
+  live run): …`). Doctor never runs the audit itself; `cairn sleep` does. "None recorded"
+  means no active audit warning — a clean audit writes nothing, so it is not proof that
+  the live vault is clean.
+- **`Codex native capture`** — health of the native Codex capture (§6e): last evidenced
+  write plus recent failures and partials. `UNKNOWN` means "go look", not "fine".
+
 ---
 
 ## 3 · Open the brain
 ```bash
-cairn dashboard          # → http://localhost:7331
+cairn dashboard          # → http://127.0.0.1:7331
 ```
 A fresh vault shows an empty galaxy — that's correct, you haven't left any signals
-yet. **Galaxy** is the full map; **garden** (`/garden`) is the human-readable
-Hub / Book / Index.
+yet. **Galaxy** (the Brain) is the full map; **garden** (`/garden`) is the
+human-readable Hub / Book / Index, plus **Workspace** (§8). Header plaques jump
+between Garden, Brain and Workspace in one click. On Windows you can make all of this a
+desktop app (§9).
 
 ---
 
@@ -102,6 +112,7 @@ doctor` flags a conflict. Reverse anytime: `cairn disconnect [--global]`.
 
 > **This scope is Claude Code only.** Codex has its own switch — `cairn codex-hook
 > install` (or let `cairn setup` do both). `connect --global` does not capture Codex.
+> Antigravity / Gemini has its own too (§7); `cairn setup` does not wire it.
 
 **Privacy controls** — not every chat belongs in your brain:
 - Skip one chat — set `CAIRN_CAPTURE=0` in that shell before launching:
@@ -111,22 +122,24 @@ doctor` flags a conflict. Reverse anytime: `cairn disconnect [--global]`.
 
 > Using **Claude Desktop / Cursor / any MCP client**? Point your client's MCP config
 > at `python -m cairn mcp` — command = the Python your install used, args =
-> `-X utf8 -m cairn mcp` — and you get all eight as native tools — `cairn_orient /
-> fetch / search / recent / read / logs / wander / note`. Same shape as the Codex
+> `-X utf8 -m cairn mcp` — and you get all nine as native tools — `cairn_orient /
+> fetch / search / recent / read / logs / wander / note / project_review`. Same shape as the Codex
 > block in [§6a](#6a--tools-via-mcp), adapted to your client's config format.
 > Using **OpenAI Codex**? See [§6](#6--use-cairn-from-codex).
 
 ---
 
 ## 6 · Use Cairn from Codex
-**OpenAI Codex** (desktop app + CLI) connects to the vault **four separate ways** —
+**OpenAI Codex** (desktop app + CLI) connects to the vault **five separate ways** —
 each opt-in, each independent (wiring one does not wire the others):
 
-1. **Tools over MCP** (§6a) — the eight `cairn_*` tools, native in Codex.
+1. **Tools over MCP** (§6a) — the nine `cairn_*` tools, native in Codex.
 2. **Live capture** (§6b) — the `notify` hook records the turns Codex fires `notify`
    for, as they happen (deduped by turn id).
 3. **The `AGENTS.md` protocol** (§6c) — makes Codex *use* memory without being asked.
 4. **Plain-chat import** (§6d) — `import codex-sessions` files your conversational chat.
+5. **Native hooks** (§6e) — Codex's lifecycle hooks let Cairn read the native session
+   record of Codex Desktop and the Codex CLI.
 
 ### 6a · Tools via MCP
 Add this to `~/.codex/config.toml`:
@@ -158,9 +171,9 @@ default_tools_approval_mode = "approve"
 re-reads the config and launches the server.
 
 **Smoke test:** in a Codex chat, ask it to *call the `cairn_orient` tool*. A fresh
-vault returns an empty-but-valid digest — that's success. You now have all eight:
+vault returns an empty-but-valid digest — that's success. You now have all nine:
 `cairn_orient`, `cairn_fetch`, `cairn_search`, `cairn_recent`, `cairn_read`,
-`cairn_logs`, `cairn_wander`, `cairn_note`.
+`cairn_logs`, `cairn_wander`, `cairn_note`, `cairn_project_review`.
 
 > **What `cairn doctor` tells you here.** Doctor reports **MCP (Codex)** on its own
 > line — it confirms `[mcp_servers.cairn]` is present in your `~/.codex/config.toml`.
@@ -202,8 +215,9 @@ never replace what's already there** (your other global rules live in it too):
 ```markdown
 # Cairn memory protocol — MANDATORY in every session
 
-You have eight Cairn MCP tools: `cairn_orient`, `cairn_fetch`, `cairn_search`,
-`cairn_recent`, `cairn_read`, `cairn_logs`, `cairn_wander`, `cairn_note`. Cairn is the owner's local,
+You have nine Cairn MCP tools: `cairn_orient`, `cairn_fetch`, `cairn_search`,
+`cairn_recent`, `cairn_read`, `cairn_logs`, `cairn_wander`, `cairn_note`,
+`cairn_project_review`. Cairn is the owner's local,
 append-only, cross-model memory vault. Other AI sessions read and write the same
 vault you do. Your job in EVERY chat: use it like a native.
 
@@ -246,7 +260,7 @@ Rules for every note:
   for now." BAD: "talked about stuff."
 - Capture SILENTLY — do NOT announce each note. A `[cairn: noted]` on every
   reply is UI noise; the owner sees what's captured in the dashboard. One
-  `[cairn: oriented — N]` at the START of a session is plenty
+  `[cairn: oriented — N nodes]` at the START of a session is plenty
   — never a marker per message.
 
 ## NEVER
@@ -290,8 +304,31 @@ python -X utf8 -m cairn import codex-sessions --apply    # write the new-going-f
   per-record account id, so everything is attributed to one account: a second OpenAI
   login on the same machine can't be told apart (a documented known limit).
 
-The three Codex→vault paths, kept distinct: `cairn_note` = salience · `notify` =
-live per-turn capture · `import codex-sessions` = comprehensive deduped backfill.
+### 6e · Native capture for Codex Desktop & CLI  *(optional — new in 0.4.0)*
+Codex also runs **lifecycle hooks**. Pointed at Cairn, they let Cairn read the native
+session record of the **Codex Desktop app** and the **Codex CLI** directly, from the
+last acknowledged position — so a missed or re-fired hook never double-writes.
+
+Add these in Codex's hook settings (global user config), using the same
+`<full-path-to-python>` as §6a; Codex asks you to review and trust each hook before it
+runs:
+
+| Event | Command | Role |
+|---|---|---|
+| **Stop** | `<full-path-to-python> -X utf8 -m cairn.codex_hook --event Stop` | captures the finished turn |
+| **PostToolUse** *(optional)* | `<full-path-to-python> -X utf8 -m cairn.codex_hook --event PostToolUse` | diagnostics only — never ingests the transcript |
+
+- **Admitted sources only:** Codex Desktop and the Codex CLI's main threads; subagent
+  threads are left out. Anything outside the enrolled session folders is refused.
+- **Fail-closed:** an oversized or malformed record is skipped and counted, never guessed.
+- **Honest labels:** new Codex tool-call nodes are attributed `codex-tool`, not an
+  invented model name.
+- **Visible health:** `orient` and `cairn doctor` each print a **Codex native capture**
+  line — last evidenced write, failures and partials in the last 24 h.
+
+The Codex→vault paths, kept distinct: `cairn_note` = salience · `notify` = live
+per-turn capture · native hooks = record-level capture (§6e) · `import codex-sessions`
+= comprehensive deduped backfill.
 
 ### Troubleshooting
 - **Tools never appeared at all?** The configured interpreter probably can't
@@ -310,6 +347,124 @@ live per-turn capture · `import codex-sessions` = comprehensive deduped backfil
 - **Capture not landing?** Read the debug log at `~/.cairn/codex_hook_debug.log`
   (also shown by `codex-hook status`) — every capture failure records the raw
   payload there.
+
+---
+
+## 7 · Use Cairn from Antigravity / Gemini  *(new in 0.4.0)*
+Google Antigravity runs hook commands from `~/.gemini/config/hooks.json`. One command
+adds Cairn's entry:
+
+```bash
+python -X utf8 -m cairn.antigravity_hook install     # add Cairn's SessionStart + Stop hooks
+python -X utf8 -m cairn.antigravity_hook status      # INSTALLED? capture muted? debug-log tail
+python -X utf8 -m cairn.antigravity_hook uninstall   # remove only Cairn's entry
+```
+
+- **Session start** injects a bounded Cairn orient into the new conversation.
+- **Stop** files the conversation's new steps from Antigravity's transcript as
+  `conversation_turn` nodes (session `antigravity-<conversationId>`), deduped by step, so
+  a re-fired or timed-out Stop never writes twice and a missed turn is picked up next time.
+- **Gemini galaxy** by default; set `CAIRN_ACCOUNT` in the hook's environment to override.
+- **Safe by design:** hooks are synchronous in Antigravity, so Cairn's are fail-open and
+  time-boxed — they can't break a chat. `install` keeps your other hooks and backs up an
+  existing file first; an unreadable file is refused, never overwritten.
+- **Muted** by `CAIRN_CAPTURE=0` or `cairn capture off`, like every other wire.
+  Failures go to `~/.cairn/antigravity_hook_debug.log` (shown by `status`).
+- **Tools:** for the `cairn_*` tools inside Antigravity, add an MCP server in
+  Antigravity's MCP settings with the same command and args as §6a.
+- **Run `install` with the Python that has Cairn** — the hook entry records that exact
+  interpreter. If you change Pythons, `status` says *differs* — re-run `install`.
+
+---
+
+## 8 · Cairn Workspace — your AI teammates in one room  *(new in 0.4.0)*
+Cairn Workspace is a local-first room where Claude, Codex and Gemini work together on
+your project, with you in charge. It ships inside Cairn (bundle 1.5.0) and opens from
+the **Workspace** button in the top header of Garden:
+
+```bash
+cairn dashboard          # → http://127.0.0.1:7331/garden → Workspace
+```
+
+Open Garden at `127.0.0.1`, as above. Workspace runs only on that origin, and from
+`localhost` it asks you to switch.
+
+> **Platform:** Cairn Workspace is tested on Windows. macOS/Linux support is partial
+> in 0.4.0.
+
+**First run.** The Living Stones card lists the engine CLIs Cairn found (`claude`,
+`codex`, `gemini`, with versions — a missing one says *not installed*), lets you tick
+the project folders fresh chats may use, and summarizes what Start agrees to. Press
+**Start workspace**; after that, Start is one click. Cairn uses the CLIs you already have
+and never downloads an engine.
+
+**What you get:**
+- **Living Stones** — each teammate is a stone with its own rock, color, role and
+  instructions; several can share an engine (an *Opus Reviewer* and a *Sonnet Builder*).
+- **Read-only by default** — edit access is per chat, for one teammate, inside one
+  ticked folder, with a warning that names it. Nothing is sent until you press **Send**;
+  every message is saved locally first.
+- **Baton handoffs** — with **Collaborate** on, a teammate ends its reply with
+  `NEXT: Codex` or `NEXT: ALL` to pass the turn; handoffs show as slim rows, and a
+  handoff limit pauses long chains (**Continue** / **Stop**).
+- **Live context meters** — each teammate shows how full its own window is (raw tokens
+  when the engine reports no window). Near your target it offers **Hand off now** to a
+  fresh seat, or **Stay seated**.
+- **Seat Trust Tiers** — **Trusted Peer**, **Advisory / Contributor** or **Sandbox /
+  Observer** per teammate, plus a **Fallback → Advisory** badge when a seat silently drops
+  to a smaller model. On/off in **Inspector → Preferences**.
+- **Fresh or linked** — start a fresh CLI chat (with a copyable resume command), or link
+  a chat already open in Claude, Codex Desktop or Antigravity.
+- **Pop out** — open the Workspace in its own window beside Garden (allow pop-ups for
+  Cairn's local address).
+- **Leaving never stops it** — **Garden** in the sidebar takes you back; **Stop
+  workspace** stops it.
+
+---
+
+## 9 · The Windows desktop app  *(new in 0.4.0)*
+```powershell
+.\install.ps1 -DesktopShortcut                       # from a source checkout
+python -m cairn.desktop_launcher --install-shortcut  # pip install: run after installing, with the Python that has Cairn
+```
+Either command creates or updates a **Cairn** shortcut on your Desktop, with Cairn's
+icon — and does nothing else (no dependency install). Double-click it: Cairn starts the
+dashboard if it isn't already running and opens Garden as its own app window in
+Microsoft Edge or Google Chrome, with a dark title bar.
+
+**Restart, gracefully.** Garden's header has a **Restart** button. If Cairn Workspace is
+running it asks first, stops the Workspace cleanly, and won't restart if that stop can't
+be verified — it never force-kills your teammates mid-turn. Restart only accepts
+same-origin requests from this machine. This is the restart command the app's messages
+refer to:
+
+```bash
+python -m cairn.desktop_launcher --restart                    # refuses while Workspace is running
+python -m cairn.desktop_launcher --restart --stop-workspace   # stop Workspace cleanly, then restart
+```
+
+---
+
+## 10 · Live tail vs. history — how to know what's true
+Cairn has two ways to look, and they see different things:
+
+| Look | Tools | Sees |
+|---|---|---|
+| **Live tail** | `cairn_logs`, `cairn_recent` | everything, newest first — including today's work |
+| **History** | `cairn_fetch`, `cairn_search` (CLI `fetch`, `xquery`) | embedded nodes only, ranked |
+
+New nodes are embedded by the next `cairn sleep`. Until then `cairn_logs` marks them
+**`○`** — *not yet embedded*, invisible to fetch/search. So a search that finds nothing
+about this morning's work is not evidence that it didn't happen.
+
+**Claim discipline — three layers.** Before calling anything new, stale, broken,
+decided or still open, check all three; absence in one is never evidence:
+1. the **live tail** (`cairn_logs`),
+2. the **full history** (`cairn_search` / `cairn_fetch`, in the subject's own words),
+3. the **live source** (the code, git, the filesystem, the web).
+
+Every `orient` prints this rule as its **CLAIM CHECK** line. And gists are an index:
+`cairn read <id>` (MCP `cairn_read`) before relying on any summary.
 
 ---
 
@@ -337,11 +492,18 @@ To back up Cairn, copy `~/.cairn/`. To move machines, copy it across. That's the
    `cairn sleep` renders as one center cloud — normal, not merged accounts. Run
    `python -X utf8 -m cairn sleep` once, restart the dashboard, hard-refresh;
    galaxies separate after the first bake.
+6. **Searched and found nothing recent?** Check `cairn_logs` — un-embedded (`○`) nodes
+   are invisible to fetch/search until the next `cairn sleep` (§10).
+7. **Antigravity not capturing?** `python -X utf8 -m cairn.antigravity_hook status` —
+   it shows whether the hook is installed, whether capture is muted, and the debug-log tail.
+8. **Pop out blocked?** Allow pop-ups for Cairn's local address, or keep working in
+   the Garden tab — the Workspace is the same either way.
 
 ---
 
 ## The laws
 **Local-first** (nothing leaves this machine) · **append-only** (memories are
-voided, never deleted) · **model-agnostic** · **no heavy deps**.
+voided, never deleted) · **model-agnostic** · **stdlib + numpy** (everything else is an
+optional extra).
 
 *Knowledge is a trail, not a destination.*

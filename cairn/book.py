@@ -35,10 +35,10 @@ RECENCY_KINDS = MEANING_KINDS + ("conversation_turn", "artifact")
 _LAWS = ("local-first - nothing leaves this machine | append-only - void, "
          "never delete | stdlib + numpy | model-agnostic")
 
-_NAVIGATE = ("cairn fetch \"q\" before re-reading files/history | "
-             "cairn wander \"topic\" for adjacent ideas | "
-             "cairn read <id> = a node IN FULL (fetch/search show gists) | "
-             "note decisions/warnings as you work | "
+_NAVIGATE = ("cairn_logs/cairn_recent = live/today, including un-embedded (○) work | "
+             "cairn_fetch/cairn_search = history retrieval, not a complete live tail | "
+             "always cairn_read <id> IN FULL before relying on a gist | "
+             "cairn_wander = adjacent ideas | cairn_note = decisions/warnings/open items | "
              "full book: ~/.cairn/BOOK.md")
 
 # The three-layer claim rule, recited to every model at every orient. Rides

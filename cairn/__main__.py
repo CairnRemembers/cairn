@@ -29,7 +29,8 @@ for _stream in (sys.stdout, sys.stderr):
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from cairn.vault import Vault, MicroNode, RESERVED_RELATION_PREFIXES
+from cairn.vault import (Vault, MicroNode, RESERVED_RELATION_PREFIXES,
+                         RESERVED_AUTHORITY_SESSIONS, is_reserved_authority_tag)
 
 VALID_KINDS = {
     "note":              "general observation",
@@ -88,6 +89,35 @@ def cmd_note(args: list[str]) -> None:
     relations = []   # annotate-only: (relation, target_id) — target stays active
     content = []
 
+    # A bare `--` ends option parsing: everything after it is literal note text.
+    literal = []
+    if "--" in args:
+        cut = args.index("--")
+        args, literal = args[:cut], args[cut + 1:]
+
+    # `--kind insight` (space) used to fall through into the note text and save a
+    # default-kind note silently; normalize every known flag to its `=` form.
+    two_token = ("--kind", "--speaker", "--supersedes", "--corrects", "--narrows",
+                 "--applies-after", "--conflicts-with", "--resolves")
+    norm = []
+    i = 0
+    while i < len(args):
+        flag, equals, value = args[i].partition("=")
+        if flag in two_token:
+            if not equals:
+                if i + 1 < len(args) and not args[i + 1].startswith("--"):
+                    i += 1
+                    value = args[i]
+            if not value.strip():
+                print(f"cairn: error — {flag} requires a value; "
+                      "use -- before literal option-like text", file=sys.stderr)
+                sys.exit(1)
+            norm.append(f"{flag}={value}")
+        else:
+            norm.append(args[i])
+        i += 1
+    args = norm
+
     i = 0
     while i < len(args):
         if args[i].startswith("--kind="):
@@ -107,6 +137,7 @@ def cmd_note(args: list[str]) -> None:
         else:
             content.append(args[i])
         i += 1
+    content.extend(literal)
 
     text = " ".join(content).strip()
     if not text:
@@ -190,7 +221,7 @@ def cmd_note(args: list[str]) -> None:
             node = vault.write(micro, commit=False)
             if supersedes:
                 cur = vault.conn.execute(
-                    "UPDATE nodes SET status='void' WHERE id=? AND status!='void'",
+                    "UPDATE nodes SET status='void', memory_tier=2 WHERE id=? AND status!='void'",
                     (supersedes,))
                 if cur.rowcount != 1:
                     vault.conn.rollback()
@@ -261,7 +292,7 @@ def cmd_promote(args: list[str]) -> None:
       2 = cold — retrieval-only, never injected automatically
     """
     if not args:
-        print("usage: python -m cairn promote <node_id> [--hot|--warm]")
+        print("usage: python -m cairn promote <node_id> [--hot|--warm|--release]")
         sys.exit(1)
 
     node_id = args[0]
@@ -274,6 +305,14 @@ def cmd_promote(args: list[str]) -> None:
     current = row["memory_tier"]
     TIER_NAMES = {0: "hot", 1: "warm", 2: "cold"}
 
+    if "--release" in args:
+        # D2: drop the owner pin; the tier stays, automation may move it again
+        if vault.set_owner_tier(node_id, None, "cli"):
+            print(f"cairn: released {node_id} — tier stays {TIER_NAMES[current]}; automatic tiering may move it again")
+        else:
+            print(f"cairn: could not release {node_id}")
+        return
+
     if "--hot" in args:
         target = 0
     elif "--warm" in args:
@@ -281,14 +320,18 @@ def cmd_promote(args: list[str]) -> None:
     else:
         target = max(0, current - 1)   # one step hotter
 
-    if target >= current:
-        print(f"cairn: {node_id} is already {TIER_NAMES[current]} (tier {current}) — already at or hotter than target")
+    if target > current:
+        print(f"cairn: {node_id} is already {TIER_NAMES[current]} (tier {current}) — hotter than target")
         return
 
-    ok = vault.set_tier(node_id, target)
+    # D2: an owner choice is a pin; automatic tiering will not undo it (--release drops it)
+    ok = vault.set_owner_tier(node_id, target, "cli")
     if ok:
         text = (row["query"] or row["output_preview"] or "")[:60]
-        print(f"cairn: promoted {node_id}  {TIER_NAMES[current]} → {TIER_NAMES[target]}")
+        if target == current:
+            print(f"cairn: pinned {node_id} at {TIER_NAMES[target]}")
+        else:
+            print(f"cairn: promoted {node_id}  {TIER_NAMES[current]} → {TIER_NAMES[target]} (pinned)")
         print(f"       '{text}'")
     else:
         print(f"cairn: could not promote {node_id}")
@@ -307,7 +350,7 @@ def cmd_demote(args: list[str]) -> None:
     or to clear space from the hot tier (tier 0) when it's getting crowded.
     """
     if not args:
-        print("usage: python -m cairn demote <node_id> [--cold|--warm]")
+        print("usage: python -m cairn demote <node_id> [--cold|--warm|--release]")
         sys.exit(1)
 
     node_id = args[0]
@@ -320,6 +363,14 @@ def cmd_demote(args: list[str]) -> None:
     current = row["memory_tier"]
     TIER_NAMES = {0: "hot", 1: "warm", 2: "cold"}
 
+    if "--release" in args:
+        # D2: same release as `promote --release`
+        if vault.set_owner_tier(node_id, None, "cli"):
+            print(f"cairn: released {node_id} — tier stays {TIER_NAMES[current]}; automatic tiering may move it again")
+        else:
+            print(f"cairn: could not release {node_id}")
+        return
+
     if "--cold" in args:
         target = 2
     elif "--warm" in args:
@@ -327,14 +378,18 @@ def cmd_demote(args: list[str]) -> None:
     else:
         target = min(2, current + 1)   # one step colder
 
-    if target <= current:
-        print(f"cairn: {node_id} is already {TIER_NAMES[current]} (tier {current}) — already at or colder than target")
+    if target < current:
+        print(f"cairn: {node_id} is already {TIER_NAMES[current]} (tier {current}) — colder than target")
         return
 
-    ok = vault.set_tier(node_id, target)
+    # D2: an owner choice is a pin; automatic tiering will not undo it (--release drops it)
+    ok = vault.set_owner_tier(node_id, target, "cli")
     if ok:
         text = (row["query"] or row["output_preview"] or "")[:60]
-        print(f"cairn: demoted {node_id}  {TIER_NAMES[current]} → {TIER_NAMES[target]}")
+        if target == current:
+            print(f"cairn: pinned {node_id} at {TIER_NAMES[target]}")
+        else:
+            print(f"cairn: demoted {node_id}  {TIER_NAMES[current]} → {TIER_NAMES[target]} (pinned)")
         print(f"       '{text}'")
     else:
         print(f"cairn: could not demote {node_id}")
@@ -468,7 +523,8 @@ def cmd_query(args: list[str]) -> None:
     ).fetchone()[0]
 
     if has_emb == 0:
-        print("cairn: no embeddings yet — run 'python -m cairn embed' first")
+        print("cairn: no embeddings yet — semantic search needs the optional "
+              "'cairn-remembers[embeddings]' extra, then 'python -m cairn embed'")
         print("       falling back to keyword search...")
         # keyword fallback
         rows = vault.conn.execute("""
@@ -641,6 +697,23 @@ def cmd_session(args: list[str]) -> None:
 
 
 def cmd_orient(args: list[str]) -> None:
+    from sqlite3 import OperationalError
+    muted = (os.environ.get("CAIRN_CAPTURE") == "0"
+             or (Path.home() / ".cairn" / "CAPTURE_OFF").exists())
+    vault = None
+    try:
+        vault = Vault(read_only=True) if muted else Vault()
+    except (OSError, OperationalError):
+        if not muted:
+            raise
+    try:
+        _orient_with_vault(args, vault)
+    finally:
+        if vault is not None:
+            vault.conn.close()
+
+
+def _orient_with_vault(args: list[str], vault) -> None:
     """
     Orient at session start — read PROTOCOL.md, write a context_stamp,
     AND print the key inherited context directly so this session reads it.
@@ -664,17 +737,45 @@ def cmd_orient(args: list[str]) -> None:
     # throws — orient must never break.
     try:
         from cairn.book import page_one as _page_one
-        from cairn.vault import Vault as _OVault, _live_account
-        print(_page_one(_OVault(), account=_live_account(session)).strip())
+        from cairn.vault import _live_account
+        account = _live_account(session)
+        print("ACTIVITY SCOPE: " + (f"galaxy {account!r}" if account else "all galaxies (account unresolved)"))
+        print(_page_one(vault, account=account).strip())
         print()
     except Exception:
         page_one_file = Path.home() / ".cairn" / "PAGE_ONE.md"
         if page_one_file.exists():
             try:
+                print("ACTIVITY SCOPE: cached page; current galaxy scope unverified")
                 print(page_one_file.read_text(encoding="utf-8", errors="replace").strip())
                 print()
             except Exception:
                 pass
+
+    try:
+        from cairn.capture_worker_status import status as worker_status, summary as worker_summary
+        worker = worker_status()
+        if worker['state'] != 'NOT_ENABLED':
+            print(worker_summary(worker))
+            print()
+    except Exception:
+        print('WARNING: Codex capture worker: status unavailable')
+    try:
+        from cairn.sleep_health import status as sleep_status, summary as sleep_summary, healthy as sleep_healthy
+        sleep = sleep_status()
+        if not sleep_healthy(sleep):
+            print(sleep_summary(sleep))
+            print()
+    except Exception:
+        print('WARNING: Nightly sleep: status unavailable')
+
+    try:
+        from cairn.codex_event_health import summary as hook_summary
+        print(hook_summary()[1])
+    except Exception:
+        print('WARNING: Codex native capture UNKNOWN')
+    # Project review is explicit through cairn_project_review and Projects.
+    # Session startup must not scan or announce generic pending families.
 
     # multi-account ambiguity warning — printed OUTSIDE the page_one try/except so
     # a page_one failure never suppresses it (and a warning failure never eats the
@@ -723,11 +824,10 @@ def cmd_orient(args: list[str]) -> None:
         print("cairn: no PROTOCOL.md found — starting fresh")
         if not muted:
             from cairn.capture import write_stamp
-            write_stamp("new session — no prior context")
+            write_stamp("new session — no prior context", vault=vault, session=session)
         return
 
     # ── write context_stamp node (vault record) — skipped when capture muted ───
-    vault = Vault()
     if not muted:
         session_intent_from_protocol(protocol, session, vault)
 
@@ -1008,7 +1108,7 @@ def cmd_fetch(args: list[str]) -> None:
       python -m cairn fetch "golf scraper" --budget=2500
     """
     from cairn.retrieve import fetch_pack, render_pack
-    budget = 1500
+    budget = 2500
     terms = []
     for a in args:
         if a.startswith("--budget="):
@@ -1016,7 +1116,7 @@ def cmd_fetch(args: list[str]) -> None:
         else:
             terms.append(a)
     if not terms:
-        print("usage: cairn fetch 'your question' [--budget=1500]")
+        print("usage: cairn fetch 'your question' [--budget=2500]")
         return
     pack = fetch_pack(" ".join(terms), budget_tokens=budget, channel="cli_fetch")
     print(render_pack(pack))
@@ -1931,98 +2031,114 @@ def cmd_sleep(args: list[str]) -> None:
     Usage:
       python -m cairn sleep
       python -m cairn sleep --dry-run    # show what would consolidate
+
+    Outcomes are saved under the vault's sleep-runs directory. A stage error
+    resets this command's transaction, allows later stages to run, and gives
+    the command a nonzero exit status even if those later stages recover.
+    --dry-run retains its existing partial scope (consolidation and audit);
+    it is not a read-only maintenance command.
     """
     dry = "--dry-run" in args
     t0 = __import__("time").perf_counter()
-    vault = Vault()
+    from cairn.sleep_report import SleepReport
+    from cairn.vault import VAULT_ROOT
+    report = SleepReport(VAULT_ROOT, dry_run=dry)
+    vault = None
+    current = None
     print(f"cairn: sleep cycle starting{' (DRY RUN)' if dry else ''}...")
-
-    # 1. embed pending — dreams need material
+    print(f"  report: {report.path}")
     try:
-        n = vault.embed_pending()
-        print(f"  embed:       {n} nodes vectorized")
-    except ImportError:
-        print("  embed:       skipped (sentence-transformers not installed)")
-    except Exception as e:
-        print(f"  embed:       error — {e}")
+        with report.stage("initialize"):
+            vault = Vault()
+        if vault is None:
+            raise SystemExit(1)
+        # Continue useful work after cleanup, but report every stage failure.
+        with report.stage("embed", vault.conn) as stage:
+            try:
+                n = vault.embed_pending()
+            except ModuleNotFoundError as exc:
+                if exc.name != "sentence_transformers":
+                    raise
+                stage.update(status="skipped", reason="optional sentence_transformers package is not installed")
+                print(f"  embed:       skipped — {stage['reason']}")
+            else:
+                stage["nodes_vectorized"] = n
+                print(f"  embed:       {n} nodes vectorized")
 
-    # 2. REM — consolidate episodes into insights/procedures
-    try:
-        from cairn.consolidate import consolidate
-        r = consolidate(vault, dry_run=dry)
-        print(f"  consolidate: {r['clusters']} clusters -> "
-              f"{r['insights']} insights, {r['procedures']} procedures "
-              f"({r['members_demoted']} members archived to cold)")
-    except Exception as e:
-        print(f"  consolidate: error — {e}")
+        with report.stage("consolidate", vault.conn) as stage:
+            from cairn.consolidate import consolidate
+            r = consolidate(vault, dry_run=dry)
+            stage["counts"] = {k: r[k] for k in ("clusters", "insights", "procedures", "members_demoted")}
+            print(f"  consolidate: {r['clusters']} clusters -> "
+                  f"{r['insights']} insights, {r['procedures']} procedures "
+                  f"({r['members_demoted']} members archived to cold)")
 
-    # 3. synaptic pruning — stale warm memories drop to cold
-    try:
-        from cairn.schedule import demote_cold
-        sessions = vault.all_sessions()
-        current  = sessions[0]["id"] if sessions else ""
-        nodes    = vault.session_nodes(current) if current else []
-        refs     = {r["parent"] for r in nodes if r["parent"]}
-        demoted  = demote_cold(vault, current, refs, min_sessions_old=3) if current else 0
-        print(f"  prune:       {demoted} stale warm nodes -> cold")
-    except Exception as e:
-        print(f"  prune:       error — {e}")
+        with report.stage("prune", vault.conn) as stage:
+            from cairn.schedule import demote_cold
+            sessions = vault.all_sessions()
+            current  = sessions[0]["id"] if sessions else ""
+            nodes    = vault.session_nodes(current) if current else []
+            refs     = {r["parent"] for r in nodes if r["parent"]}
+            demoted  = demote_cold(vault, current, refs, min_sessions_old=3) if current else 0
+            stage["nodes_demoted"] = demoted
+            print(f"  prune:       {demoted} stale warm nodes -> cold")
 
-    # 3.5 connective tissue — typed edge graph + topic communities
-    try:
-        from cairn.edges import build_all
-        rep = build_all(vault)
-        print(f"  edges:       {rep['semantic']} semantic "
-              f"({rep['strong']}/{rep['medium']}/{rep['weak']} s/m/w) + "
-              f"{rep['chain']} chain + {rep['dendrite']} dendrite -> "
-              f"{rep['communities']} topics ({rep['labeled_nodes']} nodes named)")
-    except Exception as e:
-        print(f"  edges:       error — {e}")
+        with report.stage("edges", vault.conn) as stage:
+            from cairn.edges import build_all
+            rep = build_all(vault)
+            stage["counts"] = {k: rep[k] for k in ("semantic", "strong", "medium", "weak", "chain", "dendrite", "communities", "labeled_nodes", "atlas")}
+            print(f"  edges:       {rep['semantic']} semantic "
+                  f"({rep['strong']}/{rep['medium']}/{rep['weak']} s/m/w) + "
+                  f"{rep['chain']} chain + {rep['dendrite']} dendrite -> "
+                  f"{rep['communities']} topics ({rep['labeled_nodes']} nodes named)")
 
-    # 3.6 the book — regenerate BOOK.md + PAGE_ONE.md from tonight's state
-    try:
-        from cairn.book import write_book
-        rep = write_book(vault)
-        print(f"  book:        BOOK.md ({rep['book_lines']} lines) + PAGE_ONE.md refreshed")
-    except Exception as e:
-        print(f"  book:        error — {e}")
+        with report.stage("book", vault.conn):
+            from cairn.book import write_book
+            rep = write_book(vault)
+            print(f"  book:        BOOK.md ({rep['book_lines']} lines) + PAGE_ONE.md refreshed")
 
-    # 4. morning preparation — recompile latest PROTOCOL.md (ticks the
-    #    golden-angle feedback loop + FSRS stability as a side effect)
-    try:
-        from cairn.compile import compile_session
-        if current:
-            out = compile_session(vault, current,
-                                  Path.home() / ".cairn" / "protocols" / current)
-            print(f"  compile:     {out.name} refreshed for session '{current[:40]}'")
-    except Exception as e:
-        print(f"  compile:     error — {e}")
+        with report.stage("compile", vault.conn) as stage:
+            from cairn.compile import compile_session
+            if current:
+                out = compile_session(vault, current,
+                                      Path.home() / ".cairn" / "protocols" / current)
+                print(f"  compile:     {out.name} refreshed for session '{current[:40]}'")
+            else:
+                stage.update(status="skipped", reason=(
+                    "current session unknown; prune failed before reading it"
+                    if current is None else "no current session; nothing to compile"))
 
-    # 5. the audit organ — zero-token immune checks; findings land on the
-    #    Desk as ONE warning node (only when they exist and changed).
-    try:
-        from cairn.audit import audit, write_report
-        findings = audit(vault)
-        nid = write_report(vault, findings) if not dry else None
-        if findings:
-            print(f"  audit:       {len(findings)} finding(s)"
-                  + (f" -> desk warning {nid[:12]}" if nid else " (unchanged/dry — not rewritten)"))
-        else:
-            print("  audit:       clean — no structural findings")
-    except Exception as e:
-        print(f"  audit:       error — {e}")
+        with report.stage("audit", vault.conn):
+            from cairn.audit import audit, write_report
+            findings = audit(vault)
+            nid = write_report(vault, findings) if not dry else None
+            if findings:
+                print(f"  audit:       {len(findings)} finding(s)"
+                      + (f" -> desk warning {nid[:12]}" if nid else " (unchanged/dry — not rewritten)"))
+            else:
+                print("  audit:       clean — no structural findings")
 
-    # 6. finish lines — compile the registry ledger to FINISH-LINES.md
-    #    (nodes canonical, file derived — no project ever silently dropped)
-    try:
-        from cairn.registry import compile_finish_lines
-        n = compile_finish_lines(vault)
-        print(f"  registry:    FINISH-LINES.md compiled ({n} rows)")
-    except Exception as e:
-        print(f"  registry:    error — {e}")
+        with report.stage("registry", vault.conn):
+            from cairn.registry import compile_finish_lines
+            n = compile_finish_lines(vault)
+            print(f"  registry:    FINISH-LINES.md compiled ({n} rows)")
 
+    finally:
+        try:
+            if vault is not None:
+                with report.stage("close"):
+                    vault.conn.close()
+        finally:
+            exit_code = report.finish()
     ms = int((__import__("time").perf_counter() - t0) * 1000)
-    print(f"cairn: sleep cycle complete ({ms}ms) — the garden grew overnight")
+    if exit_code:
+        if "persistence_error" in report.data:
+            print("  report persistence failed; saved report may be missing or incomplete")
+        print(f"cairn: sleep cycle failed ({ms}ms) — see {report.path}")
+        raise SystemExit(exit_code)
+    skipped = sum(s["status"] == "skipped" for s in report.data["stages"])
+    detail = f"no failures; {skipped} stage(s) skipped" if skipped else "all stages succeeded"
+    print(f"cairn: sleep cycle complete ({ms}ms) — {detail}")
 
 
 def cmd_audit(args: list[str]) -> None:
@@ -2135,8 +2251,9 @@ def cmd_doctor(args: list[str]) -> None:
 
     # vault — and the foreign/cloud-agent tell
     vault_total = None
+    v = None
     try:
-        v = Vault()
+        v = Vault(read_only=True)
         st = v.stats()
         vault_total = (st.get("total", 0) or 0) - (st.get("voided", 0) or 0)
         edge_n = 0
@@ -2162,7 +2279,17 @@ def cmd_doctor(args: list[str]) -> None:
         else:
             line(OPT, "vault", "empty — nothing here yet (expected on a fresh install)")
     except Exception as e:
-        line(BAD, "vault", f"could not open (~/.cairn/cairn.db): {e}")
+        from cairn.vault import VAULT_ROOT
+        if not (VAULT_ROOT / "cairn.db").exists():
+            line(OPT, "vault", "empty — nothing here yet (expected on a fresh install)")
+        else:
+            line(BAD, "vault", f"could not open (~/.cairn/cairn.db): {e}")
+    finally:
+        if v is not None:
+            v.conn.close()
+
+    from cairn.audit import report_status
+    line(OPT, "AUDIT", report_status())
 
     # MCP registration — reported PER CLIENT. The Claude Desktop config and Codex's
     # config.toml are SEPARATE wires; doctor used to read only the former and falsely
@@ -2292,6 +2419,31 @@ def cmd_doctor(args: list[str]) -> None:
     except Exception:
         pass
 
+    # A gated legacy hook requires independently visible worker health.
+    try:
+        from cairn.capture_worker_status import status as worker_status, summary as worker_summary
+        worker = worker_status()
+        if worker['state'] != 'NOT_ENABLED':
+            healthy = __import__('cairn.capture_health', fromlist=['capture_health']).doctor_healthy(worker)
+            line(OK if healthy else WARN, 'Codex capture worker', worker_summary(worker),
+                 None if healthy else 'Inspect the capture-worker health and receipts; keep one capture writer.')
+    except Exception:
+        line(WARN, 'Codex capture worker', 'status unavailable', 'Inspect capture-worker health and receipts.')
+    try:
+        from cairn.sleep_health import status as sleep_status, summary as sleep_summary, healthy as sleep_healthy
+        sleep = sleep_status()
+        line(OK if sleep_healthy(sleep) else WARN, 'Nightly sleep', sleep_summary(sleep),
+             None if sleep_healthy(sleep) else 'Read ~/.cairn/sleep-runs: DIED = the run was killed (often out of memory); FAILED names the stage.')
+    except Exception:
+        line(WARN, 'Nightly sleep', 'status unavailable', 'Read ~/.cairn/sleep-runs.')
+
+    try:
+        from cairn.codex_event_health import summary as hook_summary
+        healthy, detail = hook_summary()
+        line(OK if healthy else WARN, 'Codex native capture', detail,
+             None if healthy else 'Compare native expected items to saved bindings and inspect the diagnostic window.')
+    except Exception:
+        line(WARN, 'Codex native capture', 'UNKNOWN', 'Inspect hook diagnostics and saved native bindings.')
     # render
     print("cairn doctor — what's installed, present, and wired\n")
     w = max(len(lbl) for _, lbl, _ in rows)
@@ -2344,6 +2496,8 @@ def cmd_import_session(args: list[str]) -> None:
     # the ENTIRE import — zero database mutations, nothing silently stripped.
     _reserved = tuple(f"{p}:" for p in RESERVED_RELATION_PREFIXES)
     violations = []
+    if session in RESERVED_AUTHORITY_SESSIONS:
+        violations.append(f"reserved authority session '{session}'")
     for n, raw in enumerate(lines, 1):
         raw = raw.strip()
         if not raw:
@@ -2366,6 +2520,8 @@ def cmd_import_session(args: list[str]) -> None:
                 violations.append(f"line {n}: non-string tag {t!r}")
             elif t.startswith(_reserved):
                 violations.append(f"line {n}: reserved relation tag '{t}'")
+            elif is_reserved_authority_tag(t):
+                violations.append(f"line {n}: reserved authority tag '{t}'")
     if violations:
         err = sys.stderr
         print("cairn: import-session REJECTED — nothing was imported:", file=err)
@@ -2378,6 +2534,7 @@ def cmd_import_session(args: list[str]) -> None:
               + ") are authored via the CLI", file=err)
         print("       (cairn note --corrects=<id> ...), which validates the "
               "target; imports may never carry them.", file=err)
+        print("       Registry/review tags and sessions require their validated author paths.", file=err)
         sys.exit(1)
 
     vault = Vault()
@@ -2579,12 +2736,15 @@ def _rewrite_notify_line(text: str, new_array: list[str]):
 
 
 def _codex_is_installed(notify: "list[str] | None") -> bool:
-    """True only if cairn is the PRIMARY notify target — i.e. Codex actually
-    invokes our hook first. Only the HEAD (elements before the first --chain /
-    --previous-notify boundary) is inspected: a cairn command BURIED inside a
-    --previous-notify JSON arg (Codex's computer-use wrapper convention, which
-    does NOT execute it) must NOT count as installed, or `install` becomes a
-    silent no-op on a Codex-rewritten config."""
+    """True only if cairn is the PRIMARY notify target — i.e. Codex invokes
+    our hook first. Only the HEAD (elements before the first --chain /
+    --previous-notify boundary) is inspected. A cairn command BURIED inside a
+    --previous-notify JSON arg (Codex's wrapper re-nests the prior notify when
+    it updates itself) must NOT count as installed HERE, or `install` becomes
+    a silent no-op on a Codex-rewritten config. Note: the wrapper DOES execute
+    the nested payload (capture keeps working in that shape) — `status` uses
+    _codex_nested_installed to tell that truth; this strict predicate is for
+    the install path only."""
     if not notify:
         return False
     head = []
@@ -2593,6 +2753,28 @@ def _codex_is_installed(notify: "list[str] | None") -> bool:
             break
         head.append(str(x).lower())
     return any("cairn" in h for h in head) and any("codex-hook" in h for h in head)
+
+
+def _codex_nested_installed(notify: "list[str] | None", _depth: int = 0) -> bool:
+    """True if a cairn codex-hook invocation sits INSIDE a --previous-notify /
+    --chain JSON payload. Codex's computer-use wrapper re-nests the previous
+    notify on self-update — and empirically executes it, so capture still
+    runs. `status` reports this shape as installed-but-nested instead of the
+    false 'not installed' that made a healthy pipeline read as broken."""
+    if not notify or _depth > 2:
+        return False
+    for i, x in enumerate(notify):
+        if x in ("--chain", "--previous-notify") and i + 1 < len(notify):
+            try:
+                inner = json.loads(notify[i + 1])
+            except Exception:
+                continue
+            if isinstance(inner, list):
+                inner = [str(e) for e in inner]
+                if (_codex_is_installed(inner)
+                        or _codex_nested_installed(inner, _depth + 1)):
+                    return True
+    return False
 
 
 def _underlying_notify(notify: "list[str] | None") -> list:
@@ -2652,7 +2834,16 @@ def cmd_codex_hook(args: list[str]) -> None:
             return
         notify = _read_notify_array(text)
         installed = _codex_is_installed(notify)
-        print(f"cairn: codex-hook {'INSTALLED' if installed else 'not installed'}")
+        nested = (not installed) and _codex_nested_installed(notify)
+        if installed:
+            print("cairn: codex-hook INSTALLED")
+        elif nested:
+            print("cairn: codex-hook INSTALLED (nested under --previous-notify "
+                  "— configured chain detected; runtime capture not verified. "
+                  "Run `python -m cairn codex-hook install` to re-flatten "
+                  "cairn to primary.)")
+        else:
+            print("cairn: codex-hook not installed")
         print(f"       config : {conf}")
         if notify is None:
             print("       notify : (no notify key)")
@@ -2665,6 +2856,10 @@ def cmd_codex_hook(args: list[str]) -> None:
                 tail = log.read_text(encoding="utf-8", errors="replace").splitlines()[-12:]
                 for ln in tail:
                     print(f"         {ln}")
+                if any("chain invocation failed" in ln for ln in tail):
+                    print("       note: the tail shows CHAIN failures (handing "
+                          "off to the NEXT notify hook). A chain failure alone "
+                          "does not establish capture success or failure.")
             except Exception:
                 pass
         else:
@@ -3039,7 +3234,22 @@ def cmd_account(args: list[str]) -> None:
             print("  Codex auth (~/.codex/auth.json): none readable")
         uuid_re = _re.compile(r"^[0-9a-fA-F-]{36}$")
         rows = v.conn.execute(
-            "SELECT id, account, account_locked FROM sessions WHERE account IS NOT NULL").fetchall()
+            "SELECT id, account, account_locked FROM sessions").fetchall()
+        # Current channel routes are configuration evidence, not historical
+        # identity proof. Surface drift without trusting today's login file
+        # to rewrite yesterday's CLI/Codex attribution.
+        from cairn.vault import _channel_match, _me_config
+        channels = _me_config().get("channels")
+        route_drift = []
+        for r in rows:
+            route = _channel_match(r["id"] or "", channels)
+            if route and route.lower() != (r["account"] or "").lower():
+                route_drift.append((r["id"], r["account"], route))
+        if route_drift:
+            print("\n  CURRENT ROUTE DIFFERS from stored label (not historical proof):")
+            for sid, stored, route in route_drift:
+                print(f"    {sid}: stored {stored!r}; current channel route {route!r}")
+            print("    Review the session's original source before any attribution repair.")
         covered = agree = mismatch = uncovered = locked = 0
         mismatches = []
         nonuuid: dict = {}   # account -> count, for the non-Desktop-provable families
@@ -3375,6 +3585,7 @@ def main():
         print("  embed              batch embed all pending nodes")
         print("  status             session overview + tier distribution + embedding coverage")
         print("  doctor             state oracle: installed? vault present? edges/embeds fresh? MCP/hooks wired?")
+        print("  mcp                stdio MCP server — the command you register in Claude Code / Codex / Desktop")
         print("  import-session <f.jsonl>  port a Cairn-less session in from a `cairn backfill --prompt` JSONL (lossless: real ts/tags/chain)")
         print("  import <export>    bring your AI history home — Claude/ChatGPT/Gemini data exports")
         print("  import codex-sessions  import plain Codex/GPT chat from ~/.codex/sessions (dry-run first; forward-only)")

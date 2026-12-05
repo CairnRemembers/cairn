@@ -10,17 +10,39 @@ Cheap by design: a salience gate + a SQLite write, NO embedding model loaded
 (embedding happens later at SessionEnd / the background embedder). It must
 never slow or break a turn — every error path exits 0.
 
-Reads the just-finished exchange from the transcript (`transcript_path` in the
-Stop event), captures the newest real user turn + agent turn that haven't been
-captured yet, salience-gated so greetings/acks ("hi", "thanks", "👍") don't
-become nodes. Dedups per turn via a session-scoped marker so a re-fired Stop
-(stop_hook_active) can't double-write.
+This sweep is the ONE writer of a Claude chat's turns (2026-10-29; prompt_hook
+no longer writes). It reads the transcript (`transcript_path` in the Stop
+event) from a durable per-session cursor and saves, in order, every user-channel
+entry and each assistant entry with visible text. Only the eligible final
+reply can own turn-level usage and buffered tools:
+  - identity is the transcript entry's own uuid, tagged "src:<uuid>" on the
+    node, so a re-run after a crash never writes the same entry twice;
+  - the first cursor (the session's start boundary) is written BEFORE anything
+    is saved; it then advances only after an entry is saved or deliberately
+    skipped, so a failed save is retried on the next Stop, never consumed;
+  - an entry that fails HOLD_AFTER times is recorded as held in the cursor
+    (uuid + reason) and the sweep moves on; the transcript still has it;
+  - a cursor that isn't exactly the expected shape, or that names an entry no
+    longer in the transcript, HOLDS the session: nothing is written, its bytes
+    are left alone, and one warning node says so.
+A user-channel message is saved under the label the transcript itself gives it
+(origin.kind). Complete separate reminder blocks can be set apart as unverified
+source context; context + newline + owner text preserves their original order.
+A message sent while a reply is still running is written as an attachment entry
+(queued_command), not a user entry. The sweep saves it too, in transcript order,
+under the queue's own origin record, and the turn it arrived in goes on: it is
+not a turn boundary (2026-10-29: the owner's mid-turn messages were being lost).
+All nonempty conversation text is retained, including short acknowledgements.
 
 Claude Code settings.json:
   "Stop": [{ "hooks": [{ "type": "command",
     "command": "python -X utf8 <path>/cairn/turn_hook.py", "timeout": 15 }] }]
 """
 import sys, os, json, re
+import time
+from hashlib import sha256
+from contextlib import contextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 
 # self-contained: add cairn package root to path without needing pip install
@@ -47,26 +69,45 @@ _HARNESS_USER = (
     "<task-notification>",
     "[system notification",
     "<system-reminder>",
+    # another agent's message relayed into this chat, and the app's side-session
+    # notices, in a transcript without an origin record (2026-10-29: two peer
+    # messages were saved as 'human'). With an origin record they are classified
+    # by it instead, and a peer's words are kept as speaker "system".
+    "<cross-session-message",
+    "another claude session sent a message",
+    "<side-sessions-event>",
 )
 
-# No agent-prose cap here: write_turn (capture.py) bounds the DISPLAY fields and
-# preserves the complete text via episodic_full — same lossless pattern as
-# codex_hook/importer (owner bar: full capture of whatever is said). The old
-# _AGENT_MAX=4000 pre-slice dropped long agent turns' tails at the door.
+# Reminder-looking text does not prove author identity. A complete standalone
+# block can be separated structurally only when other text blocks remain;
+# original text reconstructs as context + newline + owner text. Image-only
+# messages retain context text plus a derived image-count placeholder.
+# Strings, mixed/only/malformed blocks and queued messages stay whole+caveat.
+_ANY_SPAN = re.compile(r"<system-reminder>(?:(?!</system-reminder>).)*</system-reminder>", re.S)
+
+SWEEP_TAG = "capture:stop-sweep"
+SRC_PREFIX = "src:"          # + the transcript entry's uuid: the turn's identity
+MID_TURN_TAG = "mid-turn"    # sent while a reply was running (queued_command)
+QUEUED_SRC_PREFIX = "queued-src:"   # + the queue's own source_uuid (provenance only)
+IMAGE_TAG = "image-placeholder"   # a picture sent with no keepable words (bytes never stored)
+HOLD_AFTER = 3              # failed saves of one entry before it is held
+CURSOR_V = 2
+_SOURCE_UUID = re.compile(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', re.I)
+
+
+class SourceConflict(ValueError):
+    """Existing source identity does not uniquely match its content and origin."""
+
+_CURSOR_KEYS = {"v", "uuid", "start", "fail_uuid", "fails", "held"}
 
 
 def _salient(text: str, speaker: str) -> bool:
-    """Worth capturing? User directives can be short ('ship it'); agent acks are not."""
-    t = (text or "").strip()
-    if not t:
-        return False
-    if speaker == "user" and t.lower().startswith(_HARNESS_USER):
-        return False   # harness boilerplate (continuation/caveat), never typed
-    if _PLEASANTRY.match(t):
-        return False
-    if not re.search(r"[A-Za-z0-9]", t):   # emoji / punctuation only
-        return False
-    return len(t) >= 4 if speaker == "user" else len(t) >= 40
+    """Capture all nonempty conversation text; salience is a separate memory task.
+
+    Origin records classify inputs. Length, language and wording cannot prove
+    that a transcript message was unimportant or generated by the harness.
+    """
+    return bool((text or "").strip())
 
 
 def _text_from_content(content) -> str:
@@ -83,6 +124,94 @@ def _text_from_content(content) -> str:
     return ""
 
 
+
+def _separate_reminder_blocks(content):
+    """Return remaining text only for unambiguous block structure, not authorship."""
+    if not isinstance(content, list):
+        return None
+    texts = [b['text'] for b in content if isinstance(b, dict) and
+             b.get('type') == 'text' and isinstance(b.get('text'), str) and b['text']]
+    context, remaining = [], []
+    for text in texts:
+        t = text.strip()
+        if (t.count('<system-reminder>') == 1 and
+                t.count('</system-reminder>') == 1 and _ANY_SPAN.fullmatch(t)):
+            if remaining:
+                return None  # only a leading context prefix has a simple exact join
+            context.append(text)
+        else:
+            remaining.append(text)
+    if not context or (not any(t.strip() for t in remaining) and not _image_count(content)):
+        return None
+    # A mixed or malformed reminder in the remainder stays in the original
+    # message; do not partially separate an ambiguous structure.
+    if any('<system-reminder' in t.lower() or '</system-reminder' in t.lower()
+           for t in remaining):
+        return None
+    return '\n'.join(remaining), '\n'.join(context)
+
+
+def _image_count(content) -> int:
+    """Image blocks in a user message; their bytes are never read or stored."""
+    if not isinstance(content, list):
+        return 0
+    return sum(1 for b in content if isinstance(b, dict) and b.get("type") == "image")
+
+
+def _image_placeholder(n: int, text: str) -> str:
+    """What the vault keeps for a picture sent without keepable words."""
+    label = f"[{n} image{'' if n == 1 else 's'} attached]"
+    t = (text or "").strip()
+    return label + (" " + t if t else "")
+
+
+def _reminder_state(text: str) -> str:
+    """"present" if the text holds a complete <system-reminder> span; "malformed"
+    if it opens one at the start that never closes; otherwise "none"."""
+    if _ANY_SPAN.search(text or ""):
+        return "present"
+    if (text or "").lstrip().lower().startswith("<system-reminder>"):
+        return "malformed"
+    return "none"
+
+
+def _origin_kind(entry: dict):
+    """The transcript's own record of who sent a user-channel message: "human"
+    (typed by the owner), "peer" (another agent), "task-notification", ... or
+    None when the entry carries no origin (older transcripts)."""
+    origin = entry.get("origin")
+    kind = origin.get("kind") if isinstance(origin, dict) else None
+    return kind if isinstance(kind, str) and kind else None
+
+
+def _peer_tags(entry: dict) -> list:
+    """Provenance for a relayed agent message: who sent it, from the origin record."""
+    origin = entry.get("origin") if isinstance(entry.get("origin"), dict) else {}
+    tags = ["peer-message", SWEEP_TAG]
+    sender = origin.get("from")
+    if isinstance(sender, str) and sender.strip():
+        tags.append("from:" + sender.strip())
+    name = origin.get("name")
+    if isinstance(name, str) and name.strip():
+        tags.append("from-name:" + name.strip())
+    return tags
+
+
+def _dt(value):
+    """An aware UTC datetime from an ISO string ("...Z" or "+00:00"), else None."""
+    try:
+        dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    return (dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)).astimezone(timezone.utc)
+
+
+def _iso(value):
+    """The entry's timestamp as stored ISO ("+00:00"), or None if unusable."""
+    dt = _dt(value)
+    return dt.isoformat() if dt else None
+
+
 def _is_real_user_turn(entry: dict) -> bool:
     """A typed user message — not a tool_result echoed back into the transcript."""
     if entry.get("type") != "user":
@@ -96,7 +225,138 @@ def _is_real_user_turn(entry: dict) -> bool:
     return False
 
 
+def _is_mid_turn_message(entry: dict) -> bool:
+    """A message queued into a running turn (attachment queued_command) that may
+    carry someone's words. Background-task notices, by their own record
+    (origin.kind or commandMode "task-notification"), are not messages."""
+    a = entry.get("attachment") if entry.get("type") == "attachment" else None
+    if not (isinstance(a, dict) and a.get("type") == "queued_command" and entry.get("uuid")):
+        return False
+    origin = a.get("origin")
+    kind = origin.get("kind") if isinstance(origin, dict) else None
+    return kind != "task-notification" and a.get("commandMode") != "task-notification"
+
+
+def _queued_view(entry: dict) -> dict:
+    """A queued message seen as a user-channel entry: the queued prompt, the
+    queue's own origin record, the attachment entry's uuid and time."""
+    a = entry.get("attachment") or {}
+    return {"type": "user", "uuid": entry.get("uuid"), "timestamp": entry.get("timestamp"),
+            "origin": a.get("origin"), "message": {"role": "user", "content": a.get("prompt")}}
+
+
+def _valid_cursor(cur) -> bool:
+    """Exactly the v2 shape; anything else holds the session rather than being reset."""
+    def _id(x):
+        return x is None or (isinstance(x, str) and bool(x))
+    if not isinstance(cur, dict) or set(cur) != _CURSOR_KEYS or cur["v"] != CURSOR_V:
+        return False
+    if not (_id(cur["uuid"]) and _id(cur["start"]) and _id(cur["fail_uuid"])):
+        return False
+    if cur["uuid"] is None and cur["start"] is None:
+        return False
+    if type(cur["fails"]) is not int or cur["fails"] < 0 or not isinstance(cur["held"], list):
+        return False
+    for h in cur["held"]:
+        if not (isinstance(h, dict) and isinstance(h.get("uuid"), str)
+                and isinstance(h.get("reason"), str)
+                and (h.get("tools") is None or isinstance(h.get("tools"), list))):
+            return False
+    return True
+
+
+def _resume_point(cairn_dir: Path, session_id: str, entries: list):
+    """(start index, cursor, held reason or None, fresh). An existing cursor must
+    be valid and name an entry still in the transcript. Without one, the start
+    boundary comes from the legacy last_user_/last_turn_ markers (where the old
+    sweep stopped), else the session's newest user entry (never a mass import of
+    old history); fresh=True means it must be persisted before anything is saved."""
+    index = {e["uuid"]: i for i, e in enumerate(entries) if isinstance(e.get("uuid"), str) and e["uuid"]}
+    cpath = cairn_dir / f"capture_cursor_{session_id}.json"
+    if cpath.exists():
+        try:
+            cur = json.loads(cpath.read_text(encoding="utf-8"))
+        except Exception:
+            return 0, None, "cursor_unreadable", False
+        if not _valid_cursor(cur):
+            return 0, None, "cursor_invalid", False
+        if cur["uuid"] is not None:
+            if cur["uuid"] not in index:
+                return 0, None, "cursor_uuid_not_in_transcript", False
+            return index[cur["uuid"]] + 1, cur, None, False
+        if cur["start"] not in index:
+            return 0, None, "cursor_start_not_in_transcript", False
+        return index[cur["start"]], cur, None, False
+    fresh = {"v": CURSOR_V, "uuid": None, "start": None, "fail_uuid": None, "fails": 0, "held": []}
+    marks = []
+    for name in (f"last_user_{session_id}.txt", f"last_turn_{session_id}.txt"):
+        f = cairn_dir / name
+        if not f.exists():
+            continue
+        try:
+            u = f.read_text().strip()
+        except Exception:
+            return 0, None, "legacy_marker_unreadable", False
+        if u:
+            if u not in index:
+                return 0, None, "legacy_marker_not_in_transcript", False
+            marks.append(index[u])
+    if marks:
+        i = max(marks)
+        return i + 1, dict(fresh, uuid=entries[i]["uuid"]), None, True
+    users = [i for i, e in enumerate(entries) if _is_real_user_turn(e) and e.get("uuid")]
+    if not users:
+        return len(entries), None, None, False
+    return users[-1], dict(fresh, start=entries[users[-1]]["uuid"]), None, True
+
+
+def _hold_session(v, session_id: str, reason: str) -> None:
+    """Say loudly, once, that this session's capture is held. Writes nothing else."""
+    from cairn.vault import MicroNode
+    tag = f"capture-held:{session_id}"
+    try:
+        seen = v.conn.execute(
+            "SELECT 1 FROM nodes WHERE session=? AND kind='warning' AND tags LIKE ? LIMIT 1",
+            (session_id, '%"' + tag + '"%')).fetchone()
+        if not seen:
+            v.write(MicroNode(
+                session=session_id, kind="warning",
+                query=(f"CAPTURE HELD for Claude session {session_id}: {reason}. No turns are "
+                       f"being saved for this session until ~/.cairn/capture_cursor_{session_id}.json "
+                       f"is reviewed. The transcript still holds every turn."),
+                tags=["capture-held", tag, "capture-health"]))
+    except Exception:
+        pass
+    print(f"cairn: capture HELD for session {session_id}: {reason}", file=sys.stderr)
+
+
+@contextmanager
+def _sweep_lock(directory, session):
+    """Serialize the transcript snapshot, row verification, claims and cursor."""
+    locks = directory / 'stop-locks'
+    locks.mkdir(exist_ok=True)
+    bucket = sha256(session.encode('utf-8')).hexdigest()[:2]
+    with (locks / (bucket + '.lock')).open('a+b') as handle:
+        if os.name == 'nt':
+            import msvcrt
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle, fcntl.LOCK_EX)
+        yield  # close releases the lock, including on process exit
+
+
 def main():
+    try:
+        _run_stop()
+    except Exception:
+        # A Stop hook must not break the caller or echo private exception text.
+        print("cairn: unexpected Stop error; inspect capture state", file=sys.stderr)
+        sys.exit(0)
+
+
+def _run_stop():
     try:
         raw = sys.stdin.read()
         event = json.loads(raw) if raw.strip() else {}
@@ -118,34 +378,153 @@ def main():
     if not tpath or not Path(tpath).exists():
         sys.exit(0)
 
-    # ── parse transcript JSONL ────────────────────────────────────────────────
-    entries = []
-    try:
-        for ln in Path(tpath).read_text(encoding="utf-8", errors="replace").splitlines():
-            ln = ln.strip()
-            if not ln:
-                continue
-            try:
-                entries.append(json.loads(ln))
-            except Exception:
-                continue
-    except Exception:
-        sys.exit(0)
-    if not entries:
-        sys.exit(0)
-
-    # latest assistant turn — dedup this whole turn by its uuid
-    last_assistant = next((e for e in reversed(entries) if e.get("type") == "assistant"), None)
-    a_uuid = (last_assistant or {}).get("uuid") or ""
-
     cairn_dir = Path.home() / ".cairn"
     cairn_dir.mkdir(parents=True, exist_ok=True)
-    pos_file = cairn_dir / f"last_turn_{session_id}.txt"
-    already = pos_file.read_text().strip() if pos_file.exists() else ""
-    if a_uuid and a_uuid == already:
-        sys.exit(0)   # this turn already captured
+    try:
+        with _sweep_lock(cairn_dir, session_id):
+            _sweep(session_id, tpath, cairn_dir)
+    except OSError:
+        print("cairn: Stop incomplete; retry from cursor", file=sys.stderr)
+    sys.exit(0)
 
-    last_user = next((e for e in reversed(entries) if _is_real_user_turn(e)), None)
+
+def _source_payload(entry):
+    """Native content identity, excluding mutable transport metadata."""
+    message = entry.get('message') or {}
+    parts = [entry.get('type'), message.get('role'), message.get('content')]
+    if entry.get('type') == 'attachment':
+        attachment = entry.get('attachment') or {}
+        if attachment.get('type') == 'queued_command':
+            parts.extend([attachment['type'], attachment.get('prompt')])
+        else:
+            parts.append(attachment)
+    return json.dumps(parts, ensure_ascii=True, sort_keys=True, separators=(',', ':'))
+
+
+def _read_sources(tpath):
+    entries = []
+    source_lines = []
+    first = {}
+    conflicts = []
+    with Path(tpath).open('rb') as transcript:
+        for line_number, raw in enumerate(transcript, 1):
+            try:
+                line = raw.decode('utf-8')
+            except UnicodeDecodeError as exc:
+                if (not raw.endswith(b'\n') and exc.end == len(raw)
+                        and exc.reason == 'unexpected end of data'):
+                    return entries, source_lines, conflicts, True, None
+                return entries, source_lines, conflicts, False, f'invalid_utf8_{line_number}'
+            if not line.strip():
+                continue
+            try:
+                entry = json.loads(line)
+            except json.JSONDecodeError:
+                if not raw.endswith(b'\n'):
+                    return entries, source_lines, conflicts, True, None
+                return entries, source_lines, conflicts, False, line_number
+            if not isinstance(entry, dict):
+                return entries, source_lines, conflicts, False, line_number
+            uid = entry.get('uuid')
+            if isinstance(uid, str) and uid:
+                if uid in first:
+                    if _source_payload(first[uid]) != _source_payload(entry):
+                        conflicts.append(dict(uuid=uid, reason='repeated_source_content_conflict',
+                                              line=line_number))
+                    continue
+                first[uid] = entry
+            entries.append(entry)
+            source_lines.append(line_number)
+    return entries, source_lines, conflicts, False, None
+
+
+def _sweep(session_id, tpath, cairn_dir):
+    from cairn import pending as _pending
+    entries, source_lines, conflicts, partial, malformed_line = _read_sources(tpath)
+    if not entries and malformed_line is None:
+        sys.exit(0)
+
+    start, cur, held_reason, fresh = _resume_point(cairn_dir, session_id, entries)
+    if malformed_line is not None:
+        held_reason = f'unresolved_transcript_line_{malformed_line}'
+    # A partial record can still change which reply owns the open turn's
+    # usage and tools. Commit closed groups only and leave live claims intact.
+    end = len(entries)
+    if partial:
+        end = next((i for i in range(end - 1, -1, -1) if _is_real_user_turn(entries[i])), 0)
+        # Advancing the cursor across a closed group would turn a multi-turn
+        # buffer into an apparently single-turn claim on the next Stop.
+        if start < end and (_pending.buffer_path(session_id).exists() or _pending.claim_files(session_id)):
+            end = start
+    ambiguous_final = False
+    if cur:
+        lower = source_lines[start-1] + 1 if cur['uuid'] else source_lines[start]
+        known = {(h['uuid'], h.get('line')) for h in cur['held']
+                 if h['reason'] == 'repeated_source_content_conflict'}
+        conflicts = [h for h in conflicts if h['line'] >= lower
+                     and (not partial or h['line'] < source_lines[end])]
+        last_opener = next((source_lines[i] for i in range(end - 1, -1, -1)
+                            if _is_real_user_turn(entries[i])), 0)
+        ambiguous_final = any(h['line'] > last_opener for h in conflicts)
+        conflicts = [h for h in conflicts if (h['uuid'], h['line']) not in known]
+    else:
+        conflicts = []
+    entries = entries[:end]
+    for index, entry in enumerate(entries[start:], start):
+        uid = entry.get('uuid')
+        if entry.get('type') == 'assistant' and (not isinstance(uid, str) or not uid.strip()):
+            held_reason = f'missing_assistant_identity_at_index_{index}'
+            break
+        if entry.get('type') == 'assistant' and not _SOURCE_UUID.fullmatch(uid):
+            held_reason = f'invalid_assistant_uuid_at_index_{index}'
+            break
+    new = any(e.get("type") == "assistant" or _is_real_user_turn(e) or _is_mid_turn_message(e)
+              for e in entries[start:])
+    # A claim left by a sweep that stopped after its last cursor write is still
+    # accounted for when nothing new has arrived: its records are held, never
+    # attached to a turn, and the live buffer is not touched.
+    try:
+        leftover = cur is not None and not partial and not held_reason and not new and bool(_pending.claim_files(session_id))
+    except Exception:
+        leftover = False
+    if not held_reason and not new and not leftover and not conflicts and not (fresh and partial):
+        sys.exit(0)   # nothing new since the cursor
+
+    from cairn.capture import write_turn
+    from cairn.vault import Vault
+    v = Vault()
+    if held_reason:
+        _hold_session(v, session_id, held_reason)
+        sys.exit(0)
+
+    cpath = cairn_dir / f"capture_cursor_{session_id}.json"
+    state = dict(cur)
+
+    def _save_cursor():
+        # atomic: a crash leaves the old cursor or the new one, never half of one
+        tmp = cpath.with_name(cpath.name + ".tmp")
+        tmp.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+        for attempt in range(4):
+            try:
+                os.replace(tmp, cpath)
+                break
+            except PermissionError as exc:
+                # Windows readers can transiently deny replacing a closed cursor.
+                # Retain the old cursor on exhaustion; never bypass atomic replace.
+                if os.name != "nt" or getattr(exc, "winerror", None) not in (5, 32, 33) or attempt == 3:
+                    raise
+                time.sleep(.01 * (attempt + 1))
+
+    if conflicts:
+        state['held'] = state['held'] + conflicts
+    if fresh or conflicts:
+        # the start boundary is durable before anything is saved; if it can't be
+        # written, nothing is consumed and the session says so
+        try:
+            _save_cursor()
+        except Exception:
+            _hold_session(v, session_id, "cursor_not_writable")
+            sys.exit(0)
 
     # ── aggregate this turn's token usage from the transcript ────────────────
     # Tokens live on the assistant messages since the last real user turn.
@@ -177,77 +556,463 @@ def main():
     except Exception:
         usage = None
 
-    from cairn.capture import write_turn
-    from cairn.vault import Vault
-    v = Vault()
-
-    def _already_user(text):
-        # The UserPromptSubmit hook (prompt_hook.py) normally captured this turn
-        # already, at SEND time with the right timestamp. Skip it here so we never
-        # double-write — this sweep is only the FALLBACK for a prompt the send-time
-        # hook missed (e.g. it errored) or a turn cut short before Stop. Prefix LIKE
-        # tolerates trailing-whitespace differences between the two capture paths.
+    def _keep_legacy_marker(entry):
+        # the pre-cursor markers stay in step, so undoing this change resumes cleanly;
+        # they only ever name entries the pre-cursor sweep looks for (not a queued message)
+        if entry.get("type") == "assistant":
+            name = "last_turn"
+        elif _is_real_user_turn(entry):
+            name = "last_user"
+        else:
+            return
         try:
-            pre = (text or "").strip()[:80].replace("%", "").replace("_", "")
-            if not pre:
-                return False
-            return v.conn.execute(
-                "SELECT 1 FROM nodes WHERE kind='conversation_turn' AND speaker='user' "
-                "AND query LIKE ? LIMIT 1", (pre + "%",)).fetchone() is not None
-        except Exception:
-            return False
-
-    # Sweep EVERY salient user turn not yet captured — not just the latest. A turn
-    # cut short by an interrupt never fired its own Stop, so its message would be
-    # skipped when the next Stop grabs only the newest one. We track the last
-    # captured user uuid and capture everything after it. First run (no marker):
-    # latest only, so we don't re-sweep already-recorded history.
-    user_pos = cairn_dir / f"last_user_{session_id}.txt"
-    seen_user = user_pos.read_text().strip() if user_pos.exists() else ""
-    real_users = [e for e in entries if _is_real_user_turn(e)]
-    if seen_user:
-        start = next((i + 1 for i, e in enumerate(real_users) if e.get("uuid") == seen_user), 0)
-        pending_users = real_users[start:]
-    else:
-        pending_users = real_users[-1:]
-
-    captured = 0
-    try:
-        for ue in pending_users:
-            utext = _text_from_content((ue.get("message") or {}).get("content"))
-            if _salient(utext, "user") and not _already_user(utext):
-                write_turn(utext, speaker="user", session=session_id, vault=v)
-                captured += 1
-        if real_users:
-            try:
-                user_pos.write_text(real_users[-1].get("uuid") or "")
-            except Exception:
-                pass
-        # 5a: drain this session's buffered tool calls ONCE per turn — they
-        # belong to the exchange that just ended regardless of whether the
-        # agent prose is salient, so always clear the buffer (don't let a
-        # non-salient turn's tools leak into the next turn's node).
-        from cairn.pending import drain as _drain_tools
-        pending_tools = _drain_tools(session_id)
-
-        if last_assistant is not None:
-            amsg = last_assistant.get("message") or {}
-            atext = _text_from_content(amsg.get("content"))
-            amodel = amsg.get("model") or "unknown"   # the REAL model for this turn
-            if _salient(atext, "agent"):
-                write_turn(atext, speaker="agent", session=session_id,
-                           usage=usage, model=amodel, vault=v,
-                           tool_calls=pending_tools or None)
-                captured += 1
-    except Exception:
-        pass  # capture must never break the turn
-
-    # mark this turn handled even if nothing was salient (don't rescan it)
-    if a_uuid:
-        try:
-            pos_file.write_text(a_uuid)
+            (cairn_dir / f"{name}_{session_id}.txt").write_text(entry.get("uuid") or "")
         except Exception:
             pass
+
+    def _saved(src):
+        rows = v.conn.execute(
+            "SELECT * FROM nodes WHERE session=? AND kind='conversation_turn' "
+            "AND EXISTS (SELECT 1 FROM json_each(tags) WHERE value=?) LIMIT 2",
+            (session_id, src)).fetchall()
+        if len(rows) > 1:
+            raise SourceConflict('duplicate_stored_identity')
+        return rows[0] if rows else None
+
+    def _write_once(text, speaker, src, tags, ts, model="unknown", **kw):
+        if not (text or "").strip():
+            return 0
+        from cairn.capture import PREVIEW_CAP
+        from cairn.redact import scrub
+        clean = scrub if os.environ.get('CAIRN_NO_REDACT') != '1' else str
+        body = clean(text[:PREVIEW_CAP])
+        def verify(row):
+            from cairn.vault import MicroNode
+            if (row is None or row['speaker'] != speaker or
+                    (model != 'unknown' and row['model'] != model) or
+                    (speaker == 'user' and row['model'] != 'human') or
+                    (ts and row['timestamp'] != ts) or
+                    row['output_preview'] != body or
+                    row['episodic_text'] != MicroNode(kind='conversation_turn', session=session_id,
+                        model=row['model'], speaker=speaker, output_preview=body,
+                        episodic_full=clean(text) if len(text)>PREVIEW_CAP else None).to_episodic_text() or
+                    not set(map(clean, tags)).issubset(json.loads(row['tags']))):
+                raise SourceConflict('source_content_or_provenance_conflict')
+        prior = _saved(src)
+        if prior is not None:
+            verify(prior)
+            return 0
+        write_turn(text, speaker=speaker, session=session_id, vault=v, model=model,
+                   extra_tags=tags + [src], timestamp=ts, **kw)
+        saved = _saved(src)
+        verify(saved)
+        if kw.get('tool_calls') and json.loads(saved['tool_calls'] or 'null') != kw['tool_calls']:
+            raise SourceConflict('saved_tool_calls_changed')
+        return 1
+
+    def _user_channel(e, extra=()):
+        content = (e.get("message") or {}).get("content")
+        src, ts, kind = SRC_PREFIX + (e.get("uuid") or ""), _iso(e.get("timestamp")), _origin_kind(e)
+        text = _text_from_content(content)
+        extra = list(extra)
+        if kind is None:
+            extra.append('user-role-unverified')
+            if text.lstrip().lower().startswith('<side-sessions-event>'):
+                return _write_once(text, 'system', src, [SWEEP_TAG, 'origin:none',
+                                   'runtime:side-sessions-event'] + extra, ts, model='unknown-origin')
+        if kind == "task-notification":
+            return 0   # a background task's notice: machinery, never a turn
+        if kind == "peer":   # another agent's message: its words, never the owner's
+            return _write_once(text, "system", src, _peer_tags(e) + extra, ts, model="claude-peer")
+        if kind not in (None, "human"):   # an origin this hook doesn't know yet
+            return _write_once(text, "system", src, ["origin:" + kind, SWEEP_TAG] + extra, ts,
+                               model="unknown-origin")
+        separated = (_separate_reminder_blocks(content)
+                     if kind == 'human' and MID_TURN_TAG not in extra else None)
+        if separated is not None:
+            # A pre-existing whole-message row already represents this source.
+            # Do not append an orphan context artifact on an older re-sweep.
+            previous = _saved(src)
+            if previous and 'app-context:separated' not in json.loads(previous['tags']):
+                return _write_once(text, 'user', src, [SWEEP_TAG] + extra, ts)
+            owner_text, context_text = separated
+            image_only = not owner_text.strip()
+            if image_only:
+                owner_text = _image_placeholder(_image_count(content), '')
+            context_src = src + ':app-context'
+            link = 'source-context:' + (e.get('uuid') or '')
+            # Both saves are idempotent; cursor advancement happens outside this
+            # function only after both succeed. A partial save is retried safely.
+            n = _write_once(context_text, 'system', context_src,
+                            [SWEEP_TAG, 'app-context:block', 'app-context:prefix-v1',
+                             'app-reminder:present', link] + extra, ts,
+                            model='unverified-source-context', importance=1)
+            return n + _write_once(owner_text, 'user', src,
+                                   [SWEEP_TAG, 'app-context:separated', link] +
+                                   ([IMAGE_TAG, 'app-context:image-only'] if image_only else []) + extra, ts)
+        rs = _reminder_state(text)
+        if rs != "none":
+            # an app reminder sits in this message: keep ALL of it, salient or not,
+            # under the transcript's own label (no origin record = not claimed human)
+            tags = [SWEEP_TAG, "app-reminder:" + rs] + extra
+            if kind == "human":
+                return _write_once(text, "user", src, tags, ts)
+            return _write_once(text, "system", src, tags + ["origin:none"], ts, model="unknown-origin")
+        if _salient(text, "user"):
+            return _write_once(text, "user", src, [SWEEP_TAG] + extra, ts)
+        n = _image_count(content)
+        if n:
+            # a picture alone (or with a word or two) is still a message sent:
+            # keep a placeholder so the vault shows it, never the image itself
+            return _write_once(_image_placeholder(n, text), "user", src,
+                               [SWEEP_TAG, IMAGE_TAG] + extra, ts)
+        return 0
+
+    def _mid_turn(e):
+        """A message queued into a running turn, classified like any user-channel
+        entry by the queue's own origin record. Without an origin record it is
+        kept (if a reminder or salient) but never claimed as the owner's."""
+        view, a = _queued_view(e), e.get("attachment") or {}
+        extra = [MID_TURN_TAG]
+        sid = a.get("source_uuid")
+        if isinstance(sid, str) and sid:
+            extra.append(QUEUED_SRC_PREFIX + sid)
+        if _origin_kind(view) is not None:
+            return _user_channel(view, extra)
+        text = _text_from_content(a.get("prompt"))
+        rs = _reminder_state(text)
+        if rs == "none" and not _salient(text, "user"):
+            n = _image_count(a.get("prompt"))
+            if not n:
+                return 0
+            text, extra = _image_placeholder(n, text), [IMAGE_TAG] + extra
+        tags = [SWEEP_TAG] + (["app-reminder:" + rs] if rs != "none" else []) + extra + ["origin:none"]
+        return _write_once(text, "system", SRC_PREFIX + (e.get("uuid") or ""), tags,
+                           _iso(e.get("timestamp")), model="unknown-origin")
+
+    # Tool calls buffered by hook.py are attached to a turn only when that is
+    # certain: this sweep covers exactly ONE turn, no failure was carried over from
+    # an earlier Stop, and the record's own time falls after the message that
+    # opened the turn and at or before its reply. Every other record (an earlier
+    # turn's leftovers after a restart, a held or retried turn's, a turn already
+    # saved before a restart) is HELD in the cursor, never given to a turn by
+    # guesswork. The live buffer is first moved aside into a claim file, so a
+    # record appended during the sweep lands in a fresh buffer this sweep never
+    # touches. Claim files (this one and any an earlier sweep left) are deleted
+    # only after their records are saved or held: nothing is deleted and then
+    # written back.
+    try:
+        files = [] if partial else (_pending.claim(session_id) if new else _pending.claim_files(session_id))
+        records, claimed = _pending.read_claims(files)
+    except Exception:
+        records, claimed = [], []
+    # Legacy buffers may predate structured input redaction. Scrub those
+    # observations before they can be copied into a held cursor as well.
+    from cairn.tool_evidence import ABSENT, evidence, failed_results, native_digest, transcript_calls
+    for index, record in enumerate(records):
+        if isinstance(record, dict) and record.get('observation_id'):
+            continue
+        _, safe_record = evidence(record, output=True)
+        if safe_record is ABSENT:
+            _hold_session(v, session_id, 'legacy_claim_requires_safe_read')
+            return
+        records[index] = safe_record
+    candidates = {r['native_id_candidate'] for r in records if isinstance(r, dict)
+                  and isinstance(r.get('native_id_candidate'), str)}
+    relevant = [e for e in entries[start:] if e.get('type') == 'assistant' or _is_real_user_turn(e) or _is_mid_turn_message(e)]
+    single = bool(relevant and _is_real_user_turn(relevant[0]) and sum(map(_is_real_user_turn, relevant)) == 1)
+    failures = {}
+    opener = next((i for i in range(len(entries)-1, -1, -1) if _is_real_user_turn(entries[i])), -1)
+    failure_floor = opener
+    if opener >= 0 and not partial and not ambiguous_final and (single or start > opener):
+        # A resumed sweep may revisit the same opener after a completed Stop.
+        # Previously processed replies and Stop markers close earlier evidence.
+        for i in range(opener + 1, start):
+            prior = entries[i]
+            if (prior.get("type") == "system" and prior.get("subtype") == "stop_hook_summary"
+                    or prior.get("type") == "assistant"
+                    and _text_from_content((prior.get("message") or {}).get("content")).strip()):
+                failure_floor = i
+        failures = failed_results(entries, session_id, opener)
+    sources = transcript_calls(entries, session_id, candidates | failures.keys())
+    verified_ids = {}
+    replay_ids = {}
+    disputed_observations = set()
+    for record in records:
+        if not isinstance(record, dict):
+            continue
+        if not any(field in record for field in ('observation_id', 'native_id_candidate', 'tool_use_id')):
+            continue  # pre-structured records keep their existing saved/held representation
+        candidate = record.pop('native_id_candidate', None)
+        # Pending/legacy fields are never proof of native identity.
+        record.pop('tool_use_id', None)
+        disposition = record.get('id_binding')
+        if disposition not in ('unbound:subagent', 'unbound:invalid_or_missing'):
+            disposition = 'unbound:legacy'
+        if isinstance(candidate, str) and disposition == 'unbound:legacy':
+            disposition = 'unbound:no_match'
+            match = sources.get(candidate)
+            if candidate in sources and match is None:
+                disposition = 'unbound:disputed'
+            elif match:
+                block = match[1]
+                obs = record.get('observation_id')
+                if (block.get('name') == record.get('tool') and isinstance(obs, str)
+                        and re.fullmatch(r'[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}', obs)):
+                    observed = record.get('input')
+                    source_input, _ = evidence(block.get('input', ABSENT))
+                    if observed != source_input:
+                        disposition = 'unbound:input_mismatch'
+                    else:
+                        if obs in replay_ids and replay_ids[obs] != block['id']:
+                            disputed_observations.add(obs)
+                        replay_ids[obs] = block['id']
+                        if single and not partial and not ambiguous_final and match[0] >= start:
+                            verified_ids[obs] = block['id']
+                            disposition = 'bound'
+        record['id_binding'] = disposition
+        record['tool_use_id'] = None
+    for record in records:
+        if (isinstance(record, dict) and isinstance(record.get('observation_id'), str)
+                and record['observation_id'] in disputed_observations):
+            record['id_binding'] = 'unbound:disputed'
+            replay_ids.pop(record['observation_id'], None)
+    # Treat native IDs as session-local. Unidentified observations never acquire
+    # an identity from their text, digest or timestamp.
+    def signature(record):
+        return (record.get('tool'), record.get('input'), record.get('output'))
+
+    def identity(record, *, pending=False):
+        if isinstance(record, dict):
+            if pending and record.get('id_binding') == 'bound':
+                return 'tool_use_id', verified_ids[record['observation_id']]
+            for field in ('tool_use_id', 'observation_id'):
+                value = record.get(field)
+                if isinstance(value, str) and value:
+                    return field, value
+        return None
+
+    identities = {}
+    wanted = {key for r in records if (key := identity(r, pending=True)) is not None}
+    wanted.update(('tool_use_id', ident) for ident in replay_ids.values())
+    wanted.update(('tool_use_id', sources[d][1]['id']) for d in failures if sources.get(d))
+    conflicting = set()
+    if wanted:
+        def remember(batch):
+            for r in batch:
+                if not isinstance(r, dict):
+                    continue
+                keys = {identity(r)}
+                if isinstance(r.get('observation_id'), str):
+                    keys.add(('observation_id', r['observation_id']))
+                for key in keys & wanted:
+                    sig = signature(r)
+                    if key in identities and identities[key] != sig:
+                        conflicting.add(key)
+                    identities[key] = sig
+        for h in state['held']:
+            remember(h.get('tools') or [])
+        try:
+            for row in v.conn.execute("SELECT tool_calls FROM nodes WHERE session=? AND tool_calls IS NOT NULL", (session_id,)):
+                remember(json.loads(row[0]))
+        except (TypeError, ValueError):
+            _hold_session(v, session_id, 'unreadable_stored_tool_identity')
+            return
+    pend = []
+    for r in records:
+        key = identity(r, pending=True)
+        obs = r.get('observation_id')
+        if isinstance(obs, str) and obs in replay_ids:
+            prior_key = ('tool_use_id', replay_ids[obs])
+            if prior_key in identities:
+                if prior_key not in conflicting and identities[prior_key] == signature(r):
+                    continue
+                conflicting.update((prior_key, key))
+        if key:
+            sig = signature(r)
+            if key in identities:
+                if key not in conflicting and identities[key] == sig:
+                    continue
+                conflicting.add(key)
+            else:
+                identities[key] = sig
+        pend.append((_dt(r.get('ts')) if isinstance(r, dict) else None, r))
+    used = set()                               # records saved inside a turn THIS sweep wrote
+    clean = state["fail_uuid"] is None
+    turn_from = [None]                         # time of the entry that opened the current turn
+
+    def add_failures(calls, bound, final):
+        from cairn.hook import skip_tool, tool_record
+        added = []
+        owners = {entry.get("uuid"): (i,entry) for i,entry in enumerate(entries[opener+1:final], opener+1)
+                  if entry.get("type") == "assistant" and entry.get("sessionId") == session_id
+                  and not entry.get("isSidechain") and (entry.get("message") or {}).get("role") == "assistant"}
+        for digest, (result_index, result, denied) in failures.items():
+            match = sources.get(digest)
+            if not match or digest in candidates:
+                continue
+            call_index, block = match
+            name, ident = block.get("name"), block["id"]
+            if (not failure_floor < call_index < result_index or ("tool_use_id", ident) in identities
+                    or not isinstance(name, str) or not name or skip_tool(name)):
+                continue
+            entry = entries[result_index]
+            source_uuid = entry.get("sourceToolAssistantUUID")
+            if source_uuid is not None and (not isinstance(source_uuid, str) or not _SOURCE_UUID.fullmatch(source_uuid)):
+                continue
+            if source_uuid and source_uuid != entries[call_index].get("uuid"):
+                # A repeated emission under a new assistant UUID may own the result.
+                linked_index, linked_entry = owners.get(source_uuid, (final, {}))
+                linked = linked_entry.get("message", {}).get("content")
+                if linked_index >= result_index or not isinstance(linked, list) or not any(
+                        isinstance(b, dict) and b.get("type") == "tool_use" and b.get("id") == ident
+                        for b in linked):
+                    continue
+            # The final assistant must follow the result. No late error is
+            # attached backwards to a reply already in the transcript.
+            if result_index >= final:
+                continue
+            event = {"tool_name": name, "tool_use_id": ident, "timestamp": entry.get("timestamp")}
+            if not event["timestamp"] or _dt(event["timestamp"]) is None:
+                continue
+            if not denied:
+                if "input" in block:
+                    event["tool_input"] = block["input"]
+                if "content" in result:
+                    event["tool_response"] = result["content"]
+            record = tool_record(event)
+            record.pop("native_id_candidate", None)
+            record.update(tool_use_id=ident, id_binding="bound", source="transcript",
+                          outcome="failed", result_uuid=entry["uuid"])
+            if denied:
+                record["failure_kind"] = "permission_denied"
+                for field in ("input", "output"):
+                    record[field] = {"version": 1, "status": "withheld", "reason": "permission_denied"}
+            added.append(record)
+            bound[record["observation_id"]] = ident
+        if added:
+            # Order bound calls by the original assistant blocks. Keep existing
+            # unbound observations in their relative slots.
+            order = {digest: n for n, digest in enumerate(sources)}
+            calls.extend(added)
+            positions = [i for i, call in enumerate(calls) if native_digest(call.get("tool_use_id")) in order]
+            ordered = sorted((calls[i] for i in positions), key=lambda c: order[native_digest(c["tool_use_id"])])
+            for i, record in zip(positions, ordered):
+                calls[i] = record
+
+    def _agent(e, turn_usage=None, last=False):
+        amsg = e.get("message") or {}
+        atext = _text_from_content(amsg.get("content"))
+        at, lo = _dt(e.get("timestamp")), turn_from[0]
+        mine = []
+        if last and clean and single and at is not None and lo is not None:
+            mine = [i for i, (t, r) in enumerate(pend) if t is not None and lo < t <= at
+                    and identity(r, pending=True) not in conflicting]
+        if not (_salient(atext, "agent") or (mine and atext.strip())):
+            return 0   # its tools stay unclaimed and are held at the end of the sweep
+        src = SRC_PREFIX + (e.get("uuid") or "")
+        calls = [pend[i][1].copy() for i in mine]
+        bound = {}
+        for call in calls:
+            if call.get('id_binding') == 'bound':
+                obs = call['observation_id']
+                call['tool_use_id'] = bound[obs] = verified_ids[obs]
+        if (last and failures and not e.get("isSidechain") and e.get("sessionId", session_id) == session_id
+                and amsg.get("role") == "assistant"):
+            final_index = next(i for i in range(len(entries)-1, opener, -1) if entries[i] is e)
+            add_failures(calls, bound, final_index)
+        n = _write_once(atext, "agent", src, [], _iso(e.get("timestamp")),
+                        model=amsg.get("model") or "unknown",   # the REAL model for this turn
+                        usage=turn_usage, tool_calls=calls or None, _verified_tool_ids=bound)
+        if n:
+            used.update(mine)
+        return n
+
+    captured = 0
+
+    def _step(entry, fn):
+        """Save one entry, then advance the cursor past it. Returns False to stop."""
+        nonlocal captured
+        uid = entry.get("uuid") or ""
+        try:
+            n = fn()
+        except Exception as exc:
+            state["fails"] = state["fails"] + 1 if state["fail_uuid"] == uid else 1
+            state["fail_uuid"] = uid
+            if state["fails"] >= HOLD_AFTER:   # stop retrying it; record it as held, move on
+                state["held"].append({"uuid": uid, "reason": str(exc) if isinstance(exc, SourceConflict) else "save_failed",
+                                      "error": type(exc).__name__,
+                                      "at": datetime.now(timezone.utc).isoformat()})
+                state.update(uuid=uid, fail_uuid=None, fails=0)
+                _save_cursor()   # raises if it can't persist: the sweep stops
+                _keep_legacy_marker(entry)
+                return True
+            _save_cursor()       # the failure count, with the cursor still before it
+            return False
+        state.update(uuid=uid, fail_uuid=None, fails=0)
+        _save_cursor()
+        _keep_legacy_marker(entry)
+        captured += n
+        return True
+
+    finished = False
+    try:
+        group = []
+        final = None
+
+        def _flush(last=False):
+            """The turn's mid-turn messages and its final agent entry, saved in
+            transcript order so the cursor only ever moves forward."""
+            for x in group:
+                if x.get("type") == "assistant":
+                    if x is not final and not _text_from_content((x.get('message') or {}).get('content')).strip():
+                        continue
+                    eligible = last and x is final
+                    fn = lambda f=x: _agent(f, usage if eligible else None, last=eligible)
+                else:
+                    fn = lambda q=x: _mid_turn(q)
+                if not _step(x, fn):
+                    return False
+            return True
+
+        for i, e in enumerate(entries[start:], start):
+            if e.get("type") == "assistant" and e.get("uuid"):
+                final = e
+                group.append(e)
+                continue
+            if _is_mid_turn_message(e):
+                group.append(e)
+                continue
+            if not (_is_real_user_turn(e) and e.get("uuid")):
+                continue
+            if not _flush():
+                break
+            final, group = None, []
+            if not _step(e, lambda u=e: _user_channel(u)):
+                break
+            turn_from[0] = _dt(e.get("timestamp"))
+        else:
+            finished = _flush(last=not partial and not ambiguous_final)
+        if finished:
+            # 5a: claimed records are released ONCE per completed sweep. Records no
+            # saved turn took are kept as held evidence in the cursor first (never
+            # given to an unrelated turn); a record already held isn't added twice.
+            seen_held = {json.dumps(r, sort_keys=True) for h in state["held"] for r in (h.get("tools") or [])}
+            left = []
+            for i, (_t, r) in enumerate(pend):
+                if i in used:
+                    continue
+                if r.get('id_binding') == 'bound':
+                    r['id_binding'] = 'unbound:unattributed'
+                if json.dumps(r, sort_keys=True) not in seen_held:
+                    left.append(r)
+            if left:
+                state["held"].append({"uuid": state["uuid"] or "", "reason": "tools_unattributed",
+                                      "tools": left, "at": datetime.now(timezone.utc).isoformat()})
+                _save_cursor()
+            _pending.release(claimed)   # only now: every claimed record is saved or held
+    except Exception:
+        pass   # a cursor write failed: claims stay on disk; next Stop resumes from the last saved cursor
 
     if captured:
         print(f"cairn: captured {captured} conversation turn(s)")

@@ -179,3 +179,48 @@ def write_report(vault, findings: list[str]) -> str | None:
         tags=["cairn-audit"],
     ))
     return node.id
+
+
+def report_status(db_path=None) -> str:
+    """Bounded, read-only visibility of the last recorded nightly warning.
+
+    A clean audit writes no node, so absence is not proof of a clean live vault.
+    Never call audit(), write_report(), or a migrating Vault constructor here.
+    """
+    import sqlite3
+    import time
+    from contextlib import closing
+    from pathlib import Path
+    from cairn.vault import VAULT_ROOT
+
+    prefix = "LAST NIGHTLY REPORT (not a live run): "
+    try:
+        path = Path(db_path) if db_path is not None else VAULT_ROOT / "cairn.db"
+        if not path.exists():
+            return prefix + "none recorded (vault absent)"
+        deadline = time.monotonic() + 0.25
+        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro",
+                                     uri=True, timeout=0.1)) as conn:
+            conn.execute("PRAGMA query_only=ON")
+            steps = 0
+            def bounded():
+                nonlocal steps
+                steps += 1
+                return steps >= 2000 or time.monotonic() >= deadline
+            conn.set_progress_handler(bounded, 1000)
+            row = conn.execute("""
+                SELECT substr(timestamp, 1, 64),
+                       substr(COALESCE(NULLIF(output_preview, ''), query, ''), 1, 501)
+                FROM nodes WHERE status='active' AND kind='warning'
+                  AND tags LIKE '%"cairn-audit"%'
+                ORDER BY timestamp DESC, rowid DESC LIMIT 1
+            """).fetchone()
+        if row is None:
+            return prefix + "none active; a clean run is not established"
+        stamp = " ".join((row[0] or "timestamp unavailable").split())
+        summary = " ".join((row[1] or "findings recorded").split())
+        if len(summary) > 400:
+            summary = summary[:399] + "…"
+        return prefix + stamp + " — " + summary
+    except Exception:
+        return prefix + "unavailable; continuing without audit status"

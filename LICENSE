@@ -7,45 +7,58 @@ Licensor:             James Wescott Maitland IV
 Licensed Work:        Cairn
                       The Licensed Work is (c) 2026 James Wescott Maitland IV.
 
-Additional Use Grant: You may use and make production use of the Licensed Work,
-                      free of charge, for personal, individual, educational,
-                      research, evaluation, and other non-commercial purposes —
-                      including local development, testing, experimentation,
-                      hobby projects, and personal knowledge management.
+Additional Use Grant: You may make production use of the Licensed Work,
+                      including modified versions, without a separate commercial
+                      license (a) for noncommercial use, including personal,
+                      educational, research, nonprofit, or government
+                      use, or (b) for one
+                      natural person's own work, including paid employment,
+                      freelance work, and client work. Under (b), the same person
+                      may use multiple installations and AI agents acting solely
+                      for that person. A business may direct, provide, or pay for
+                      one person's use under (b).
 
-                      Any commercial or business use requires a commercial
-                      license from the Licensor. Commercial or business use
-                      includes, without limitation: use by or on behalf of a
-                      for-profit organization; use in the operation of a
-                      business; embedding, bundling, or integrating the
-                      Licensed Work (or any modified or derivative version)
-                      into a product, service, or system offered or made
-                      available to third parties; offering the Licensed Work to
-                      any third party as a hosted, managed, or installed
-                      service; and installing, configuring, deploying, or
-                      operating the Licensed Work for a business or third party
-                      in exchange for a fee. This applies whether or not the
-                      Licensed Work is modified, and regardless of who installs
-                      or operates it.
+                      Paragraph (b) does not cover a business-sponsored
+                      deployment for two or more human users, including separate
+                      or shared installations. "Business-sponsored" means a
+                      for-profit business specifically directs use of, supplies,
+                      pays for, or centrally manages the Licensed Work for those
+                      users. Ordinary wages, general-purpose computers, and
+                      general software allowances alone do not make independently
+                      chosen use business-sponsored. A human user is a person for
+                      whom the Licensed Work stores or retrieves memory, including
+                      through an AI agent. An AI agent acting for one human user
+                      is not an additional user. A person who only receives an
+                      ordinary work product created with the help of the Licensed
+                      Work is not a user. Paragraph (a) still permits
+                      noncommercial use by more than one person.
+
+                      This grant does not cover production use that incorporates
+                      or installs the Licensed Work as a component of a product
+                      or service made available to external users or recipients,
+                      gives external users access to its functionality through
+                      a product or service, or hosts or operates it for
+                      external users or recipients as an ongoing service. Before the Change License
+                      takes effect, those production uses require a separate
+                      commercial license, whether the product or service is paid
+                      or free. A separate integration that contains and operates
+                      no Licensed Work and connects to a customer's independently
+                      installed and operated copy does not, by itself, require a
+                      commercial license under this License. Using the Licensed
+                      Work to produce an ordinary work product for a client does
+                      not, by itself, incorporate it into that work product.
+                      Despite the product-or-service exclusion above, one-time
+                      paid installation, configuration, validation, and hand-off
+                      for one person's own use is covered by (b) if the provider
+                      does not continue to host or operate the Licensed Work.
+
+                      This Additional Use Grant does not limit the Terms' rights
+                      to copy, modify, create derivative works, redistribute,
+                      or make non-production use of the Licensed Work.
 
 Change Date:          2030-07-08
 
 Change License:       MIT License
-
-For commercial licenses, custom or tailored versions, or paid installation of
-the Licensed Work, contact the Licensor: licensing@cairnremembers.com.
-
-Portions of the Licensed Work are covered by a United States provisional patent
-application filed 2026-07-07. "Cairn Remembers" is a trademark of James Wescott Maitland
-IV.
-
------------------------------------------------------------------------------
-
-Terms
-
-The Business Source License (this document, or the "License") is not an Open
-Source license. However, the Licensed Work will eventually be made available
-under an Open Source License, as stated in this License.
 
 License text copyright (c) 2017 MariaDB Corporation Ab, All Rights Reserved.
 "Business Source License" is a trademark of MariaDB Corporation Ab.

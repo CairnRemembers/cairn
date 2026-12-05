@@ -20,10 +20,11 @@ Upgrade path:   all-mpnet-base-v2 (768 dims, better quality, more VRAM)
 RTX Spark path: ONNX export of same model, runs on Blackwell NPU, <5ms
 """
 from __future__ import annotations
-import os, struct, logging
+import os, struct, logging, json
 from typing import Protocol, runtime_checkable
 
 log = logging.getLogger("cairn.embed")
+_custom_warned = False   # one warning per process for an unpinned custom model
 
 # Default model — small, fast, works on CPU, ONNX-exportable, NPU-ready
 DEFAULT_MODEL = "all-MiniLM-L6-v2"
@@ -44,6 +45,35 @@ DEFAULT_MODEL_REVISION = "1110a243fdf4706b3f48f1d95db1a4f5529b4d41"
 DEFAULT_MODEL_WEIGHT_SHA256 = {
     "model.safetensors": "53aa51172d142c89d9012cce15ae4d6cc0ca6895895114379cacb4fab128d9db",
 }
+# The other required files steer HOW the weights load (modules.json names the
+# module classes; config.json can name custom code), so they are pinned too
+# (P-MODELPIN-1, 2026-10-29). Each local file's git blob SHA-1 matched the HF tree
+# API listing for the pinned revision byte-for-byte before its SHA-256 was taken.
+DEFAULT_MODEL_FILE_SHA256 = {
+    "config.json": "953f9c0d463486b10a6871cc2fd59f223b2c70184f49815e7efbcab5d8908b41",
+    "config_sentence_transformers.json": "061ca9d39661d6c6d6de5ba27f79a1cd5770ea247f8d46412a68a498dc5ac9f3",
+    "modules.json": "84e40c8e006c9b1d6c122e02cba9b02458120b5fb0c87b746c41e0207cf642cf",
+    "sentence_bert_config.json": "fc1993fde0a95c24ec6c022539d41cf6e2f7c9721e5415d6fb6897472a9cd4b7",
+    "tokenizer.json": "be50c3628f2bf5bb5e3a7f17b1f74611b2561a3a27eeab05e5aa30f411572037",
+    "tokenizer_config.json": "acb92769e8195aabd29b7b2137a9e6d6e25c476a4f15aa4355c233426c61576b",
+    "vocab.txt": "07eced375cec144d27c900241f3e339478dec958f92fddbc551f295c992038a3",
+    "special_tokens_map.json": "303df45a03609e4ead04bc3dc1536d0ab19b5358db685b6f3da123d05ec200e3",
+    "1_Pooling/config.json": "4be450dde3b0273bb9787637cfbd28fe04a7ba6ab9d36ac48e92b11e350ffc23",
+}
+# Files the pinned snapshot MAY also hold, each pinned too (git-blob-verified against the
+# same revision). Anything else in the snapshot is refused: the loader reads more than the
+# required set (e.g. adapter_config.json switches to a PEFT path, added_tokens.json changes
+# the tokenizer), so an unexpected file is an active input, not an inert extra.
+DEFAULT_MODEL_OPTIONAL_SHA256 = {
+    "README.md": "dcd602d2fd35c203a247304a06fec6654a12f7941b739f9221a064fe8dc3b7f0",
+}
+# The only module classes the default model may name in modules.json: built-in
+# sentence-transformers modules, never code loaded from the model directory.
+DEFAULT_MODEL_MODULE_TYPES = frozenset({
+    "sentence_transformers.models.Transformer",
+    "sentence_transformers.models.Pooling",
+    "sentence_transformers.models.Normalize",
+})
 # The COMPLETE set of files sentence-transformers needs to load all-MiniLM-L6-v2
 # from a local snapshot. Doubles as (a) the snapshot_download allow_patterns —
 # without it a bare snapshot of this repo pulls ~977 MB of ONNX/OpenVINO/bin/tf
@@ -161,6 +191,11 @@ def _verify_default_model_or_raise(model_name: str) -> str | None:
     - Fails LOUD on any hash mismatch (mirrors the dim-contract guard below).
     """
     if not _is_default_model(model_name):
+        global _custom_warned
+        if not _custom_warned:
+            _custom_warned = True
+            log.warning("cairn: custom embedding model '%s' is not integrity-checked; "
+                        "only the default model is pinned.", model_name)
         return None  # custom model — operator owns that trust, no pin/verify
 
     import hashlib
@@ -245,11 +280,57 @@ def _verify_default_model_or_raise(model_name: str) -> str | None:
                 f"directory ({local_dir} vs {d}). Refusing to load."
             )
 
-    for fname, expected in DEFAULT_MODEL_WEIGHT_SHA256.items():
+    pinned = {**DEFAULT_MODEL_FILE_SHA256, **DEFAULT_MODEL_WEIGHT_SHA256}
+    for fname in DEFAULT_MODEL_REQUIRED_FILES:
+        if fname not in pinned:
+            raise RuntimeError(
+                f"cairn: required model file '{fname}' has no pinned hash. Refusing to load."
+            )
+    def _walk_failed(err):
+        raise RuntimeError(
+            "cairn: SUPPLY-CHAIN CHECK FAILED for the default embedding model: the pinned "
+            f"snapshot could not be listed completely ({err}). Refusing to load."
+        )
+
+    allowed = set(pinned) | set(DEFAULT_MODEL_OPTIONAL_SHA256)
+    for dirpath, dirs, names in os.walk(local_dir, onerror=_walk_failed):
+        for n in dirs + names:
+            full = os.path.join(dirpath, n)
+            st = os.lstat(full)
+            if os.path.islink(full) or getattr(st, "st_file_attributes", 0) & 0x400:
+                raise RuntimeError(
+                    "cairn: SUPPLY-CHAIN CHECK FAILED for the default embedding model: the "
+                    f"pinned snapshot holds a link ({full}). Refusing to load."
+                )
+        for n in names:
+            full = os.path.join(dirpath, n)
+            if n.lower().endswith((".py", ".pyc", ".pyd", ".pyw")):
+                raise RuntimeError(
+                    "cairn: SUPPLY-CHAIN CHECK FAILED for the default embedding model: the "
+                    f"pinned snapshot holds a code file ({full}). The "
+                    "default model ships no code. Refusing to load."
+                )
+            rel = os.path.relpath(full, local_dir).replace(os.sep, "/")
+            if rel not in allowed:
+                raise RuntimeError(
+                    "cairn: SUPPLY-CHAIN CHECK FAILED for the default embedding model: the "
+                    f"pinned snapshot holds an unexpected file '{rel}' that the loader may read. "
+                    "Refusing to load."
+                )
+    for fname, expected in DEFAULT_MODEL_OPTIONAL_SHA256.items():
+        fpath = os.path.join(local_dir, *fname.split("/"))
+        if os.path.isfile(fpath):
+            with open(fpath, "rb") as fh:
+                if hashlib.sha256(fh.read()).hexdigest() != expected:
+                    raise RuntimeError(
+                        "cairn: SUPPLY-CHAIN CHECK FAILED for the default embedding model: "
+                        f"'{fname}' does not match its pinned hash. Refusing to load."
+                    )
+    for fname, expected in pinned.items():
         fpath = os.path.join(local_dir, *fname.split("/"))
         if not os.path.isfile(fpath):
             raise RuntimeError(
-                f"cairn: pinned model snapshot is missing its expected weight "
+                f"cairn: pinned model snapshot is missing its expected "
                 f"file '{fname}' (looked in {local_dir}). Refusing to load."
             )
         h = hashlib.sha256()
@@ -263,9 +344,26 @@ def _verify_default_model_or_raise(model_name: str) -> str | None:
                 f"'{fname}' at pinned revision {DEFAULT_MODEL_REVISION[:12]}... hashes "
                 f"to {got}, but the trusted value is {expected}. Refusing to load a "
                 "model whose weights do not match the pinned, pre-verified artifact. "
-                "(If you deliberately changed the pin, update DEFAULT_MODEL_REVISION "
-                "and DEFAULT_MODEL_WEIGHT_SHA256 together.)"
+                "(If you deliberately changed the pin, update DEFAULT_MODEL_REVISION, "
+                "DEFAULT_MODEL_WEIGHT_SHA256 and DEFAULT_MODEL_FILE_SHA256 together.)"
             )
+
+    # Defense in depth: even with every file pinned, modules.json may name only
+    # built-in module classes (a changed pin can never smuggle in custom code).
+    try:
+        with open(os.path.join(local_dir, "modules.json"), "rb") as fh:
+            modules = json.loads(fh.read().decode("utf-8"))
+        types_ok = (isinstance(modules, list) and modules
+                    and all(isinstance(m, dict) and m.get("type") in DEFAULT_MODEL_MODULE_TYPES
+                            for m in modules))
+    except Exception:
+        types_ok = False
+    if not types_ok:
+        raise RuntimeError(
+            "cairn: SUPPLY-CHAIN CHECK FAILED for the default embedding model: "
+            "modules.json names a module outside the built-in Transformer/Pooling/"
+            "Normalize set. Refusing to load."
+        )
 
     log.debug(
         "cairn: verified pinned default model %s @ %s",

@@ -13,7 +13,7 @@ that matters gets promoted by use.
 
 SCALE: exports get big (a heavy ChatGPT history is multi-GB). The reader
 STREAMS the top-level JSON array one conversation at a time, in pure stdlib
-(Cairn law: no external deps — no ijson), so memory stays flat no matter the
+(Cairn law: stdlib + numpy — no ijson), so memory stays flat no matter the
 file size. Each conversation is one atomic transaction, so a crash mid-import
 resumes cleanly on re-run (finished conversations are skipped by session id).
 
@@ -140,7 +140,7 @@ def _iso(ts) -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-# ── streaming JSON-array reader (stdlib only — Cairn law: no external deps) ────
+# ── streaming JSON-array reader (stdlib only — Cairn law: stdlib + numpy) ──────
 def _stream_array(path: Path, chunk: int = 1 << 20) -> Iterator:
     """Yield each top-level element of a JSON array, parsing incrementally so a
     multi-GB file never loads whole. Reads `chunk` bytes at a time; uses

@@ -1,55 +1,28 @@
 """
-cairn/prompt_hook.py — UserPromptSubmit hook (fires the INSTANT a prompt is sent)
+cairn/prompt_hook.py — UserPromptSubmit hook. Writes NOTHING to the vault.
 
-Captures the user's message at SEND time, so it lands in the vault with the
-correct timestamp — BEFORE the turn's tool calls and the agent's reply. This is
-the proper fix for the ordering scramble: the Stop hook (turn_hook.py) stamps a
-user turn at turn-END, which floats it above the very actions it triggered.
-Capturing here makes the live feed read in true order: prompt -> actions -> reply,
-and it's interrupt-proof — the message is already saved if the turn is cut short.
+Until 2026-10-29 this hook saved the prompt at send time, and the Stop hook
+(turn_hook.py) swept for prompts it had missed, matching the two by the first
+80 characters within a time window. That match had no identity: two different
+turns with the same opening words could be taken for one and the second lost,
+and the Desktop app's <system-reminder> in front of the owner's words made the
+prompt text itself unreliable. The Stop sweep is now the ONE writer of a chat's
+turns: it keys every saved turn on the transcript entry's own uuid, stamps the
+entry's own time (so the feed still reads prompt -> actions -> reply), and
+advances a durable cursor only after each save. A turn whose Stop never comes
+is still in the transcript, where the next Stop (or a back-fill) finds it.
 
-Cheap + safe: a salience gate + one SQLite write, NO embedding model loaded.
-Every error path exits 0 so it can never block or slow a turn. Prints NOTHING
-(UserPromptSubmit stdout can be injected into context — we never want that).
-The Stop hook keeps a de-duplicated fallback sweep, so a prompt this hook somehow
-misses is still caught later.
-
-Claude Code settings.json:
-  "UserPromptSubmit": [{ "hooks": [{ "type": "command",
-    "command": "python -X utf8 <path>/cairn/prompt_hook.py", "timeout": 10 }] }]
+The hook stays registered so existing settings.json files keep working. It
+must never block or slow a turn, prints nothing, and always exits 0.
 """
-import sys, os, json
-from pathlib import Path
-
-# self-contained: add cairn package root to path without needing pip install
-sys.path.insert(0, str(Path(__file__).parent.parent))
-
-from cairn.turn_hook import _salient   # reuse the EXACT same salience gate
+import sys
 
 
 def main():
     try:
-        raw = sys.stdin.read()
-        event = json.loads(raw) if raw.strip() else {}
+        sys.stdin.read()   # drain the event; nothing is written
     except Exception:
-        sys.exit(0)
-
-    # capture mute — same switches the Stop hook honors
-    if os.environ.get("CAIRN_CAPTURE") == "0":
-        sys.exit(0)
-    if (Path.home() / ".cairn" / "CAPTURE_OFF").exists():
-        sys.exit(0)
-
-    prompt = (event.get("prompt") or "").strip()
-    if not _salient(prompt, "user"):
-        sys.exit(0)   # greetings/acks/empty — not worth a node
-
-    session_id = event.get("session_id") or os.environ.get("CLAUDE_SESSION_ID", "unknown")
-    try:
-        from cairn.capture import write_turn
-        write_turn(prompt, speaker="user", session=session_id)
-    except Exception:
-        pass   # capture must NEVER break or delay the turn
+        pass
     sys.exit(0)
 
 

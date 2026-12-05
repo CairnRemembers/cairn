@@ -1,0 +1,83 @@
+#cairn-ade-stacks .lr-sidebar-chat{border:1px solid var(--ca-line);border-left:3px solid transparent;border-radius:7px;padding:10px 11px;margin:5px 0;background:var(--ca-surface)}
+#cairn-ade-stacks .lr-sidebar-chat[data-active=true]{border-left-color:var(--ca-moss);background:#a4b39414}
+#cairn-ade-stacks .lr-sidebar-main{display:block;width:100%;padding:0;border:0;background:none;color:var(--ca-ink);text-align:left;cursor:pointer}
+#cairn-ade-stacks .lr-sidebar-main strong{display:block;font-size:14px;line-height:1.4}
+#cairn-ade-stacks .lr-sidebar-main small{display:block;margin-top:3px;color:var(--ca-muted);font-size:11px;line-height:1.45}
+#cairn-ade-stacks .lr-sidebar-team{display:flex;align-items:center;gap:9px}
+#cairn-ade-stacks .lr-sidebar-team .ca-stack{width:38px;flex:0 0 38px}
+#cairn-ade-stacks .lr-sidebar-team>span:last-child{min-width:0}
+#cairn-ade-stacks .lr-sidebar-members{display:flex;flex-wrap:wrap;gap:4px;margin-top:8px}
+#cairn-ade-stacks .lr-sidebar-members button{background:none;color:var(--ca-muted);border:0;padding:5px;font:12px/1.4 Arial,sans-serif;text-decoration:underline;cursor:pointer}
+#cairn-ade-stacks .lr-team-roster{margin-top:12px;border-top:1px solid var(--ca-line)}
+#cairn-ade-stacks .lr-team-roster>summary{display:flex;align-items:center;gap:12px;padding:12px 2px;cursor:pointer;list-style:none}
+#cairn-ade-stacks .lr-team-roster>summary::after{content:'Show team';margin-left:auto;font:12px/1.4 Arial,sans-serif;text-decoration:underline}
+#cairn-ade-stacks .lr-team-roster[open]>summary::after{content:'Hide team'}
+#cairn-ade-stacks .lr-team-roster>summary>.ca-stack{width:42px;flex:0 0 42px}
+#cairn-ade-stacks .lr-team-roster>summary>span:last-child{display:flex;flex-direction:column;gap:4px;min-width:0;font:13px/1.5 Arial,sans-serif}
+#cairn-ade-stacks .lr-team-roster>summary>span:last-child>span{color:var(--ca-muted)}
+#cairn-ade-stacks .lr-team-roster .lr-teammate-strip{margin-top:0}
+#cairn-ade-stacks .lr-team-roster summary:focus-visible,#cairn-ade-stacks .lr-sidebar-members button:focus-visible{outline:2px solid var(--ca-ink);outline-offset:3px}
+#cairn-ade-stacks .lf-author{display:inline-flex;align-items:center;gap:8px;min-width:0}
+#cairn-ade-stacks .lf-author-neutral{width:38px;height:38px;display:inline-flex;align-items:center;justify-content:center;flex:none;border:1px solid var(--ca-line);border-radius:50%;color:var(--ca-muted)}
+#cairn-ade-stacks .lf-attribution-tier{font:12px/1.5 Arial,sans-serif;color:var(--ca-ink);border:1px dashed var(--ca-muted);border-radius:4px;padding:1px 6px;white-space:nowrap}
+#cairn-ade-stacks .lf-message[data-attribution=reported] .lf-author .ca-portrait{border:1px dashed var(--ca-muted)}
+#cairn-ade-stacks .lf-message[data-attribution=unknown] .lf-name{font-weight:400}
+#cairn-ade-stacks .lf-author-claim{overflow-wrap:anywhere}
+@media(max-width:650px){#cairn-ade-stacks .lr-team-roster>summary>.ca-stack{width:32px;flex-basis:32px}#cairn-ade-stacks .lr-team-roster>summary::after{font-size:11px}#cairn-ade-stacks .lf-message[data-attribution] .lf-speaker{align-items:flex-start;flex-direction:column;gap:5px}#cairn-ade-stacks .lf-message[data-attribution] .lf-speaker>time{margin-left:46px}}
+#cairn-ade-stacks .lr-sidebar-stones{display:flex;gap:5px;margin-top:9px}
+#cairn-ade-stacks .lr-sidebar-stones button,#cairn-ade-stacks .lr-team-stone,#cairn-ade-stacks .lr-message-stone{display:inline-flex;align-items:center;justify-content:center;border:1px solid var(--ca-line);border-radius:50%;padding:2px;background:var(--ca-paper);cursor:pointer;color:var(--ca-ink)}
+#cairn-ade-stacks .lr-sidebar-stones button{width:31px;height:31px}
+#cairn-ade-stacks .lr-sidebar-stones .ca-portrait{width:26px;height:26px}
+#cairn-ade-stacks .lr-teammate-strip{display:grid;grid-template-columns:minmax(120px,.9fr) repeat(3,minmax(125px,1fr));gap:8px;border-top:1px solid var(--ca-line);padding:14px 0 15px;margin-top:12px}
+#cairn-ade-stacks .lr-teammate-intro{display:flex;flex-direction:column;justify-content:center;gap:4px}
+#cairn-ade-stacks .lr-teammate-intro strong{font-size:12px;letter-spacing:.03em}
+#cairn-ade-stacks .lr-teammate-intro span{font-size:11px;color:var(--ca-muted);line-height:1.4}
+#cairn-ade-stacks .lr-stone-button{min-width:0;display:flex;align-items:center;gap:8px;padding:7px 8px;text-align:left;background:var(--ca-surface);color:var(--ca-ink);border:1px solid var(--ca-line);border-radius:7px;cursor:pointer}
+#cairn-ade-stacks .lr-stone-button .ca-portrait{width:32px;height:34px;flex:none}
+#cairn-ade-stacks .lr-stone-button strong{display:block;font-size:13px}
+#cairn-ade-stacks .lr-stone-button small{display:block;font-size:10px;line-height:1.35;color:var(--ca-muted);overflow-wrap:anywhere}
+#cairn-ade-stacks .lr-stone-button:hover,#cairn-ade-stacks .lr-sidebar-stones button:hover,#cairn-ade-stacks .lr-team-stone:hover,#cairn-ade-stacks .lr-message-stone:hover{border-color:var(--ca-moss)}
+#cairn-ade-stacks .lr-message-stone{width:40px;height:40px;flex:none}
+#cairn-ade-stacks .lr-message-stone .ca-portrait{border:0;padding:0}
+#cairn-ade-stacks .lr-team-stone{width:52px;height:52px;flex:none}
+#cairn-ade-stacks .lr-team-stone .ca-portrait{border:0;padding:0}
+#cairn-ade-stacks .lf-chat{padding-bottom:160px}
+#cairn-ade-stacks .lr-composer{position:fixed;z-index:8;bottom:16px;left:calc(240px + 32px);right:32px;max-width:980px;margin:auto;border:1px solid var(--ca-line);border-radius:10px;background:var(--ca-surface);padding:10px 13px;box-shadow:0 8px 34px #0008}
+#cairn-ade-stacks .lr-compose-line{display:flex;align-items:stretch;gap:9px}
+#cairn-ade-stacks .lr-compose-line textarea{flex:1;min-width:0;resize:none;border:0;background:transparent;color:var(--ca-muted);font:14px/1.45 Arial,sans-serif;padding:7px 4px}
+#cairn-ade-stacks .lr-compose-line button{align-self:center;padding:10px 18px;border:1px solid var(--ca-line);border-radius:6px;background:var(--ca-paper);color:var(--ca-muted);font:13px Arial,sans-serif;cursor:not-allowed}
+#cairn-ade-stacks .lr-composer p{font:11px/1.45 Arial,sans-serif;color:var(--ca-muted);margin:3px 4px 0}
+#cairn-ade-stacks .lr-current-empty{max-width:850px;border:1px solid var(--ca-line);border-radius:10px;padding:32px;margin:20px 0 150px;background:var(--ca-surface)}
+#cairn-ade-stacks .lr-current-empty h2{font-size:32px;line-height:1.12;margin:10px 0 16px}
+#cairn-ade-stacks .lr-current-empty p{font-size:15px;line-height:1.75;color:var(--ca-muted);max-width:680px}
+#cairn-ade-stacks .lr-current-scope{display:flex;flex-wrap:wrap;gap:8px;margin:22px 0}
+#cairn-ade-stacks .lr-current-scope span{border:1px solid var(--ca-line);padding:8px 10px;border-radius:5px;font-size:12px}
+#cairn-ade-stacks .lr-current-empty button,#cairn-ade-stacks .lr-work-example button,#cairn-ade-stacks .lr-inspector-actions button{padding:9px 13px;background:var(--ca-paper);border:1px solid var(--ca-line);border-radius:6px;color:var(--ca-ink);font:13px Arial,sans-serif;cursor:pointer}
+#cairn-ade-stacks .lr-work{max-width:980px;min-height:58dvh}
+#cairn-ade-stacks .lr-work-empty{display:flex;gap:20px;align-items:flex-start;border:1px solid var(--ca-line);border-radius:10px;background:var(--ca-surface);padding:26px;margin:26px 0}
+#cairn-ade-stacks .lr-work-mark{display:grid;place-items:center;flex:none;width:48px;height:48px;border:1px solid var(--ca-line);border-radius:8px;color:var(--ca-muted);font-size:26px}
+#cairn-ade-stacks .lr-work h3{margin:0 0 8px;font-size:22px}
+#cairn-ade-stacks .lr-work p{font-size:14px;line-height:1.7;color:var(--ca-muted)}
+#cairn-ade-stacks .lr-work-example{border:1px solid var(--ca-line);border-radius:10px;padding:17px 22px;background:var(--ca-surface)}
+#cairn-ade-stacks .lr-work-example summary{cursor:pointer;font-size:15px;font-weight:700}
+#cairn-ade-stacks .lr-work-example summary small{font-size:11px;font-weight:400;color:var(--ca-muted);margin-left:10px}
+#cairn-ade-stacks .lr-work-example-body{padding-top:20px}
+#cairn-ade-stacks .lr-work-example-head{display:flex;justify-content:space-between;gap:12px;padding-bottom:9px;border-bottom:1px solid var(--ca-line)}
+#cairn-ade-stacks .lr-work-steps{display:flex;flex-wrap:wrap;gap:7px;margin:17px 0}
+#cairn-ade-stacks .lr-work-steps span{font-size:12px;padding:8px 10px;border:1px solid var(--ca-line);border-radius:5px}
+#cairn-ade-stacks .lr-inspector-identity{display:flex;align-items:center;gap:16px;padding:14px 0 22px;border-bottom:1px solid var(--ca-line)}
+#cairn-ade-stacks .lr-inspector-identity>.ca-portrait{width:68px;height:74px;flex:none}
+#cairn-ade-stacks .lr-inspector-identity strong{font-size:24px}
+#cairn-ade-stacks .lr-inspector-identity p,#cairn-ade-stacks .lr-inspector-identity small{font-size:12px;line-height:1.5;color:var(--ca-muted)}
+#cairn-ade-stacks .lr-inspector dl{margin:0}
+#cairn-ade-stacks .lr-inspector dl>div{padding:16px 0;border-bottom:1px solid var(--ca-line)}
+#cairn-ade-stacks .lr-inspector dt{font-size:11px;text-transform:uppercase;letter-spacing:.07em;color:var(--ca-muted)}
+#cairn-ade-stacks .lr-inspector dd{margin:7px 0 0;font-size:14px;line-height:1.6}
+#cairn-ade-stacks .lr-inspector-actions{padding-top:18px}
+#cairn-ade-stacks .lr-inspector-actions h3{font-size:16px;margin:0 0 14px}
+#cairn-ade-stacks .lr-inspector-actions button{display:block;margin-top:13px;width:100%;text-align:left}
+#cairn-ade-stacks .lr-inspector-actions button:disabled{opacity:.55;cursor:not-allowed}
+#cairn-ade-stacks .lr-inspector-actions p{font-size:12px;line-height:1.5;color:var(--ca-muted);margin:6px 0 0}
+#cairn-ade-stacks button:focus-visible,#cairn-ade-stacks summary:focus-visible{outline:2px solid var(--ca-moss);outline-offset:2px}
+@media(max-width:1050px){#cairn-ade-stacks .lr-composer{left:calc(210px + 20px);right:20px}#cairn-ade-stacks .lr-teammate-strip{grid-template-columns:repeat(3,minmax(0,1fr))}#cairn-ade-stacks .lr-teammate-intro{grid-column:1/-1}}
+@media(max-width:650px){#cairn-ade-stacks .lr-composer{left:12px;right:12px;bottom:10px;padding:8px}#cairn-ade-stacks .lr-teammate-strip{grid-template-columns:repeat(3,minmax(0,1fr));gap:5px}#cairn-ade-stacks .lr-stone-button{flex-direction:column;align-items:flex-start;gap:3px;padding:6px}#cairn-ade-stacks .lr-stone-button .ca-portrait{width:26px;height:29px}#cairn-ade-stacks .lr-stone-button small{font-size:9px}#cairn-ade-stacks .lr-current-empty{padding:21px;margin-top:7px}#cairn-ade-stacks .lr-current-empty h2{font-size:27px}#cairn-ade-stacks .lr-work-empty{padding:18px;gap:12px}#cairn-ade-stacks .lr-work-mark{width:34px;height:34px;font-size:21px}#cairn-ade-stacks .lr-work h3{font-size:19px}}
