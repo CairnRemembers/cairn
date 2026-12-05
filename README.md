@@ -5,6 +5,7 @@
 [![License: BUSL-1.1](https://img.shields.io/badge/License-BUSL--1.1-blue.svg)](https://github.com/CairnRemembers/cairn/blob/v0.4.0/LICENSE)
 ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue)
 ![PyPI](https://img.shields.io/pypi/v/cairn-remembers)
+[![Checks](https://github.com/CairnRemembers/cairn/actions/workflows/ci.yml/badge.svg)](https://github.com/CairnRemembers/cairn/actions/workflows/ci.yml)
 ![Patent pending](https://img.shields.io/badge/patent-pending-orange)
 ![Local-first](https://img.shields.io/badge/local--first-no%20cloud-brightgreen)
 
@@ -35,7 +36,15 @@ Full list: [CHANGELOG.md](https://github.com/CairnRemembers/cairn/blob/v0.4.0/CH
 
 ## See inside Cairn
 
-Keep the decisions, reasons and unfinished work you want to return to. Cairn stores them in a local vault that you and your connected AI tools can read and add to. Each AI keeps its own memory and context. These demos show the optional dashboard for exploring the record.
+Keep the decisions, reasons and unfinished work you want to return to. Cairn stores them in a local vault that you and your connected AI tools can read and add to. Each AI keeps its own memory and context.
+
+### Cairn Workspace *(New in 0.4.0)* — Claude, Codex & Gemini in one local room
+
+<a href="#cairn-workspace"><img src="https://raw.githubusercontent.com/CairnRemembers/cairn/v0.4.0/docs/inside-cairn/posters/workspace.png" alt="Cairn Workspace with Codex, Claude and Gemini as teammates in one chat" width="840"></a>
+
+*Illustrative multi-agent Cairn Workspace conversation (still image, not a recorded session). See [Cairn Workspace details](#cairn-workspace) below.*
+
+### Dashboard demos *(click any preview to open its clip)*
 
 <table>
 <tr><th>Hub</th><th>Projects</th><th>Connections</th></tr>
@@ -47,15 +56,16 @@ Keep the decisions, reasons and unfinished work you want to return to. Cairn sto
 <tr><td>Pick up unfinished work.</td><td>Keep related work together.</td><td>Explore linked memories.</td></tr>
 </table>
 
-[Explore all five demos and descriptions](https://github.com/CairnRemembers/cairn/blob/v0.4.0/docs/inside-cairn/README.md).
+[Explore all demos and descriptions](https://github.com/CairnRemembers/cairn/blob/main/docs/inside-cairn/README.md).
 
+- [Workspace (New in 0.4.0) — illustrative preview](#cairn-workspace)
 - [Hub — 9 seconds](https://github.com/CairnRemembers/cairn/blob/v0.4.0/docs/inside-cairn/clips/hub.mp4)
 - [Projects — 18 seconds](https://github.com/CairnRemembers/cairn/blob/v0.4.0/docs/inside-cairn/clips/projects.mp4)
 - [Index — 6 seconds](https://github.com/CairnRemembers/cairn/blob/v0.4.0/docs/inside-cairn/clips/index.mp4)
 - [Live Feed — 14 seconds](https://github.com/CairnRemembers/cairn/blob/v0.4.0/docs/inside-cairn/clips/live-feed.mp4)
 - [Connections — 8 seconds](https://github.com/CairnRemembers/cairn/blob/v0.4.0/docs/inside-cairn/clips/connections.mp4)
 
-Recorded in a local installation of release 0.3.3, before Cairn Workspace shipped. Private text uses examples; controls and source attribution are retained. The filmed installation has not been verified against every control in release 0.4.0. [Demo descriptions and recording notes](https://github.com/CairnRemembers/cairn/blob/v0.4.0/docs/inside-cairn/README.md).
+Dashboard clips were recorded in a local installation of release 0.3.3, before Cairn Workspace shipped. Private text uses examples; controls and source attribution are retained. The filmed installation has not been verified against every control in release 0.4.0. [Demo descriptions and recording notes](https://github.com/CairnRemembers/cairn/blob/main/docs/inside-cairn/README.md).
 
 ---
 
@@ -255,10 +265,7 @@ the **Workspace** button in the top header of Cairn Garden — the same dashboar
 cairn dashboard          # → http://127.0.0.1:7331/garden, then click Workspace in the header
 ```
 
-<a href="https://raw.githubusercontent.com/CairnRemembers/cairn/v0.4.0/docs/inside-cairn/posters/workspace.png"><img src="https://raw.githubusercontent.com/CairnRemembers/cairn/v0.4.0/docs/inside-cairn/posters/workspace.png" alt="Cairn Workspace with Codex, Claude and Gemini as teammates in one chat" width="720"></a>
-
-*Illustrative multi-agent Cairn Workspace conversation. The messages are examples, not
-a recorded session.*
+*See the [Cairn Workspace preview](#see-inside-cairn) above.*
 
 > **Platform:** Cairn Workspace is tested on Windows. macOS/Linux support is partial
 > in 0.4.0.
