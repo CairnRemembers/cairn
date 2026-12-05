@@ -44,6 +44,10 @@ def wired(tmp_path, vault, monkeypatch):
     can assert on what got written."""
     import cairn.vault as vault_mod
     monkeypatch.setattr(vault_mod, "Vault", lambda *a, **k: vault)
+    (tmp_path / ".cairn").mkdir()
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.delenv("CAIRN_CAPTURE", raising=False)
     monkeypatch.setattr(ch, "CAIRN_HOME", tmp_path / ".cairn")
     monkeypatch.setattr(ch, "DEBUG_LOG", tmp_path / ".cairn" / "codex_hook_debug.log")
     # a stable model so the agent turn is deterministic, without reading ~/.codex
@@ -436,3 +440,15 @@ def _far() -> float:
 
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q"]))
+
+
+@pytest.mark.parametrize("marker", ["CODEX_EVENT_CAPTURE", "CODEX_CAPTURE_WORKER", "CAPTURE_OFF"])
+def test_owned_capture_skips_write_but_preserves_notify_chain(wired, monkeypatch, marker):
+    (ch.CAIRN_HOME / marker).write_text("synthetic owner", encoding="utf-8")
+    calls = []
+    monkeypatch.setattr(ch, "_run_chain", lambda *args, **kwargs: calls.append((args, kwargs)))
+    monkeypatch.setattr(sys, "argv", ["codex_hook", "--chain", "synthetic-notify", "--", _payload()])
+    ch.main()
+    assert _turns(wired) == []
+    assert len(calls) == 1
+    assert calls[0][0][0] == ["synthetic-notify"]

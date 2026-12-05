@@ -4,10 +4,13 @@ Copyright 2026 James Wescott Maitland IV
 Licensed under the Business Source License 1.1 (the "License").
 See the LICENSE file distributed with this software for the full terms and the
 Additional Use Grant (at the repository root in source checkouts; installed
-copies ship it in the package's dist-info/licenses/ directory). Free for personal, individual, and non-commercial local use;
-commercial or business use requires a commercial license. Each version converts
-to the MIT License on the Change Date stated in the LICENSE. For commercial
-licensing, custom/tailored versions, or paid installation, contact:
+copies ship it in the package's dist-info/licenses/ directory). The grant permits
+individual use, including paid work, and noncommercial use. A for-profit business
+rollout to two or more people, a product or service that includes Cairn, or a
+hosted Cairn service for external users needs a commercial license for
+production use before the Change License takes effect. The LICENSE controls;
+see https://github.com/CairnRemembers/cairn/blob/v0.4.0/LICENSE_GUIDE.md
+for examples. For commercial licenses or tailored versions:
     licensing@cairnremembers.com.
 
 Patent pending. A U.S. provisional patent application covering portions of
@@ -25,3 +28,8 @@ Third-party components bundled with Cairn:
 - Anton and VT323 fonts (cairn/assets/fonts/*.woff2) - licensed under the
   SIL Open Font License 1.1; full texts ship alongside the fonts in
   cairn/assets/fonts/OFL-Anton.txt and cairn/assets/fonts/OFL-VT323.txt.
+- Space Mono Regular (embedded as CairnMono in
+  cairn/assets/workspace/1.5.0/preview/index.html) - Copyright 2016 The Space
+  Mono Project Authors (https://github.com/googlefonts/spacemono), licensed
+  under the SIL Open Font License 1.1; the full license text ships at
+  cairn/assets/fonts/OFL-SpaceMono.txt.

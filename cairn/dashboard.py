@@ -1,6 +1,6 @@
 """
 cairn/dashboard.py
-Local real-time dashboard — http://localhost:7331
+Local real-time dashboard — http://127.0.0.1:7331
 
 Three panels:
   LEFT   — live node feed (streams as nodes arrive, color-coded by kind/model)
@@ -99,6 +99,113 @@ def _feed_query_preview(row) -> str:
     return query[:80]
 
 
+
+def register_restart(app, workspace_adapter):
+    # Register the strict local restart boundary without starting any service.
+    import uuid
+    from starlette.requests import Request
+    from starlette.background import BackgroundTask
+    from starlette.responses import JSONResponse
+    from cairn import workspace_host, desktop_launcher
+    from urllib.parse import urlsplit
+
+    instance = uuid.uuid4().hex
+    app.state.garden_instance = instance
+    gate = threading.Lock()
+
+    def respond(value, code, background=None):
+        return JSONResponse(value, status_code=code, background=background,
+                            headers={'Cache-Control':'no-store', 'X-Cairn-App':'garden/1'})
+
+    def prepare(stop_workspace):
+        if not gate.acquire(blocking=False):
+            return respond({'state':'restart_pending'}, 409)
+        controller = None
+        frozen = False
+        try:
+            server = getattr(app.state, 'server', None)
+            if server is None:
+                return respond({'state':'restart_unavailable'}, 503)
+            if server.should_exit or getattr(app.state, 'restart_pending', False):
+                return respond({'state':'restart_pending'}, 409)
+            origin = app.state.garden_origin
+            state = workspace_host.status(workspace_adapter, origin)['state']
+            controller = workspace_adapter.controller if workspace_adapter else None
+            if controller is not None:
+                # Serialize with confirm(): no Start can slip between status,
+                # clean stop and shutdown. Restore admission only on failure.
+                with controller.lock:
+                    phase = controller.phase
+                    active = state in ('RUNNING','STARTING') or phase in ('RUNNING','STARTING')
+                    if active and not stop_workspace:
+                        return respond({'state':'workspace_running', 'detail':
+                            'Cairn Workspace is running. Confirm to stop it cleanly and restart Cairn.'}, 409)
+                    if phase not in ('STOPPED','UNCLEAN','UNAVAILABLE','RUNNING','STARTING'):
+                        return respond({'state':'workspace_busy', 'detail':'Workspace is changing state. Try again when it finishes.'}, 409)
+                    if controller.stopping:
+                        return respond({'state':'workspace_busy'}, 409)
+                    controller.stopping = True
+                    frozen = True
+                if active:
+                    stopped = controller.stop(dashboard=True)
+                    if stopped.get('state') != 'STOPPED' or (stopped.get('last_stop') or {}).get('state') != 'CLEAN':
+                        return respond({'state':'workspace_stop_failed', 'detail':'Workspace could not stop cleanly. Cairn was not restarted.'}, 503)
+            try:
+                desktop_launcher.spawn_restart(os.getpid(), urlsplit(origin).port)
+            except Exception:
+                return respond({'state':'restart_failed', 'detail':'The restart helper could not start.'}, 503)
+            # BackgroundTask runs after the 202 body has been sent.
+            def shutdown():
+                server.should_exit = True
+            frozen = False  # keep Start blocked through lifespan shutdown
+            app.state.restart_pending = True
+            return respond({'restarting':True, 'instance':instance}, 202, BackgroundTask(shutdown))
+        except Exception:
+            return respond({'state':'workspace_stop_failed', 'detail':'Workspace stop could not be verified. Cairn was not restarted.'}, 503)
+        finally:
+            if frozen:
+                with controller.lock:
+                    controller.stopping = False
+            gate.release()
+
+    async def endpoint(request):
+        origin = getattr(app.state, 'garden_origin', '')
+        try:
+            workspace_host.origin(origin)
+            port = urlsplit(origin).port
+            local_origins = {'http://' + host + ':' + str(port)
+                             for host in ('127.0.0.1', 'localhost', '[::1]')}
+            request_origin = str(request.base_url).removesuffix('/')
+            valid = (request.client is not None and request.client.host in ('127.0.0.1','::1')
+                     and request_origin in local_origins
+                     and request.headers.get('host') == urlsplit(request_origin).netloc
+                     and request.headers.get('origin') == request_origin
+                     and request.headers.get('sec-fetch-site') == 'same-origin'
+                     and request.headers.get('x-cairn-restart') == '1')
+        except ValueError:
+            valid = False
+        if not valid:
+            return respond({'error':'Restart requires an exact loopback same-origin request.'}, 403)
+        if getattr(app.state, 'restart_pending', False):
+            return respond({'state':'restart_pending'}, 409)
+        raw = bytearray()
+        async for chunk in request.stream():
+            raw.extend(chunk)
+            if len(raw) > 1024:
+                return respond({'error':'Restart request too large.'}, 413)
+        try:
+            payload = json.loads(raw)
+            if type(payload) is not dict:
+                raise ValueError()
+        except (ValueError, UnicodeError):
+            return respond({'error':'Expected a JSON object.'}, 400)
+        return await asyncio.to_thread(prepare, payload.get('stop_workspace') is True)
+
+    # Explicit annotation avoids postponed local-name resolution by FastAPI.
+    endpoint.__annotations__['request'] = Request
+    app.post('/api/garden/restart')(endpoint)
+
+
 def run_dashboard(port: int = 7331, session_id: str | None = None,
                   open_browser: bool = True):
     try:
@@ -115,6 +222,7 @@ def run_dashboard(port: int = 7331, session_id: str | None = None,
     from cairn.vault import Vault, VAULT_ROOT
 
     app   = FastAPI(title="Cairn Dashboard")
+    app.state.garden_origin = "http://127.0.0.1:" + str(port)
     vault = Vault()
 
     @app.middleware("http")
@@ -965,7 +1073,7 @@ def run_dashboard(port: int = 7331, session_id: str | None = None,
             # synthetic id so the client paints them ephemerally, not as graph nodes.
             from cairn import pending as _pending
             tool_offsets: dict = {}
-            while True:
+            while not getattr(getattr(app.state, "server", None), "should_exit", False):
                 if last_ts is None:
                     # The initial boundary read failed — retry it here; NEVER stream
                     # from an empty-string boundary, which would replay the whole
@@ -1098,13 +1206,15 @@ def run_dashboard(port: int = 7331, session_id: str | None = None,
         def _open():
             time.sleep(1.2)
             import webbrowser
-            webbrowser.open(f"http://localhost:{port}")
+            webbrowser.open(f"http://127.0.0.1:{port}")
         threading.Thread(target=_open, daemon=True).start()
 
     host = "127.0.0.1"  # localhost only - LAN/phone exposure removed
-    print(f"cairn dashboard → http://localhost:{port}")
+    print(f"cairn dashboard → http://127.0.0.1:{port}")
 
-    uvicorn.run(app, host=host, port=port, log_level="warning")
+    server = uvicorn.Server(uvicorn.Config(app, host=host, port=port, log_level="warning"))
+    app.state.server = server
+    server.run()
 
 
 def _current_session() -> str:
@@ -1320,6 +1430,9 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     <a href="/garden" title="the human side — your memory, readable"
        style="display:inline-flex;align-items:center">
       <img src="/assets/btn-garden.png" alt="the garden →" style="height:30px;width:auto;display:block"></a>
+    <a href="/garden?view=workspace" title="your AI teammates — Cairn Workspace"
+       style="display:inline-flex;align-items:center">
+      <img src="/assets/btn-workspace.png" alt="workspace →" style="height:30px;width:auto;display:block"></a>
   </div>
 </div>
 

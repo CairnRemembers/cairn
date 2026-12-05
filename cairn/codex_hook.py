@@ -16,7 +16,7 @@ falling back to config.toml), chained within a codex-<thread> session.
 FAIL-SAFE IS THE WHOLE POINT. This program stands between Codex and OpenAI's own
 notify plumbing (the user's codex-computer-use.exe). If capture throws, hangs on
 a locked vault, or the schema drifts under us, Codex must not notice. So EVERY
-capture step is wrapped: any exception → append the raw payload + traceback to
+capture step is wrapped: any exception → append a fixed diagnostic reason to
 ~/.cairn/codex_hook_debug.log → STILL run the chain → exit 0. A wall-clock guard
 abandons a slow/locked vault rather than delay the chain. The hook is incapable
 of breaking Codex — that invariant outranks capturing the turn.
@@ -41,7 +41,6 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
-import traceback
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -89,23 +88,35 @@ TRUNC_QUERY   = 2000
 TRUNC_PREVIEW = 8000
 
 
-# ── debug log (the adaptation path when the schema drifts) ────────────────────
+# Only fixed diagnostic reasons may reach disk. Never persist payloads, exception
+# text, tracebacks, or downstream command paths in the diagnostic log.
+_DEBUG_REASONS = frozenset({
+    "payload is not valid JSON — skipped capture",
+    "payload JSON is not an object — skipped capture",
+    "capture budget exhausted before vault open — skipped",
+    "budget exhausted before user write — partial skip",
+    "budget exhausted before agent write — partial skip",
+    "chain invocation failed",
+    "unhandled exception in capture — chained anyway",
+    "unhandled exception invoking chain",
+})
+
+
+# ── debug log (content-free failure evidence) ────────────────────────────────
 def _debug(payload_raw: str, note: str) -> None:
-    """Append a raw payload + traceback + note to the debug log. This is the
-    single place a broken capture leaves a trace — and the file to read when a
-    Codex build renames a field: the raw payload here shows the NEW shape, and
-    the fix is a one-line field addition in _extract(). Best-effort; a failure
-    to log must never propagate (we're already on the failure path)."""
+    """Append only an allowlisted reason and timestamp; ignore payload content.
+
+    Existing logs are preserved for separately reviewed private retention.
+    A logging failure must never interrupt Codex's downstream notify chain.
+    """
     try:
         CAIRN_HOME.mkdir(parents=True, exist_ok=True)
-        stamp = datetime.now(timezone.utc).isoformat()
+        record = {
+            "ts": datetime.now(timezone.utc).isoformat(),
+            "reason": note if note in _DEBUG_REASONS else "unclassified hook failure",
+        }
         with open(DEBUG_LOG, "a", encoding="utf-8") as f:
-            f.write(f"\n===== {stamp} =====\n")
-            f.write(f"note: {note}\n")
-            f.write(f"payload: {payload_raw[:4000]}\n")
-            tb = traceback.format_exc()
-            if tb and tb.strip() != "NoneType: None":
-                f.write(tb)
+            f.write(json.dumps(record, ensure_ascii=False) + "\n")
     except Exception:
         pass  # logging the failure must not itself fail loudly
 
@@ -358,15 +369,32 @@ def _diag_on() -> bool:
         return False
 
 
-def _diag(record: dict) -> None:
+def _diag(record: dict, *, force: bool = False) -> None:
     """Append ONE metadata line to ~/.cairn/codex_hook_diag.log — event type,
-    top-level keys, thread/turn id PRESENCE, text LENGTHS, decision + skip reason.
+    key count, thread/turn id PRESENCE, text LENGTHS, decision + skip reason.
     NO transcript content is written (lengths only). Best-effort; never raises."""
-    if not _diag_on():
+    if not force and not _diag_on():
         return
     try:
         CAIRN_HOME.mkdir(parents=True, exist_ok=True)
-        line = {"ts": datetime.now(timezone.utc).isoformat(), **record}
+        line = {"ts": datetime.now(timezone.utc).isoformat()}
+        # Even a payload's key names can contain private text. Project only
+        # bounded counters, real booleans, and known constant labels.
+        labels = {
+            "type": ("agent-turn-complete", "agent_turn_complete", "(none)"),
+            "decision": ("capture", "skip", "gated_by_worker"),
+            "reason": ("main-turn", "helper:user-signature", "helper:ambient-overview", "helper:agent-json"),
+        }
+        for key, allowed in labels.items():
+            if key in record:
+                line[key] = record[key] if record[key] in allowed else "unknown"
+        for key in ("thread_id", "turn_id"):
+            if type(record.get(key)) is bool:
+                line[key] = record[key]
+        for key in ("user_len", "agent_len", "key_count"):
+            value = record.get(key)
+            if type(value) is int and 0 <= value <= 2**63 - 1:
+                line[key] = value
         with open(CAIRN_HOME / "codex_hook_diag.log", "a", encoding="utf-8") as f:
             f.write(json.dumps(line, ensure_ascii=False) + "\n")
     except Exception:
@@ -374,6 +402,14 @@ def _diag(record: dict) -> None:
 
 
 def _capture(payload_raw: str, deadline: float) -> int:
+    from cairn.capture_fence import CaptureFence
+    if any((CAIRN_HOME/name).exists() for name in ("CODEX_CAPTURE_WORKER","CODEX_EVENT_CAPTURE","CAPTURE_OFF")):
+        return 0
+    with CaptureFence(CAIRN_HOME, deadline=deadline):
+        return _capture_with_fence(payload_raw, deadline)
+
+
+def _capture_with_fence(payload_raw: str, deadline: float) -> int:
     """Write the turn's nodes to the vault. Returns the count written (0 on skip
     or any handled failure). Bounded by `deadline` (perf_counter seconds): if the
     vault open or a write would push past it, we bail to the chain rather than
@@ -389,6 +425,13 @@ def _capture(payload_raw: str, deadline: float) -> int:
     if os.environ.get("CAIRN_CAPTURE") == "0":
         return 0
     if (CAIRN_HOME / "CAPTURE_OFF").exists():
+        return 0
+    if (CAIRN_HOME / "CODEX_EVENT_CAPTURE").exists():
+        return 0  # Stop owns conversation writes; legacy notify still chains.
+    # Deployment of the transcript worker transfers Codex capture ownership.
+    # Keep the downstream notify chain running; Claude hooks are unaffected.
+    if (CAIRN_HOME / "CODEX_CAPTURE_WORKER").exists():
+        _diag({'decision': 'gated_by_worker'}, force=True)
         return 0
 
     # ── parse ────────────────────────────────────────────────────────────────
@@ -418,7 +461,7 @@ def _capture(payload_raw: str, deadline: float) -> int:
     reason = _internal_helper_reason(fields["user_text"], fields["agent_text"])
     _diag({
         "type": ev or "(none)",
-        "keys": sorted(payload.keys())[:24],
+        "key_count": len(payload),
         "thread_id": bool(fields["thread_id"]),
         "turn_id": bool(fields["turn_id"]),
         "user_len": len(fields["user_text"]),
@@ -507,7 +550,7 @@ def _run_chain(chain: list[str], payload_raw: str) -> None:
         )
     except Exception:
         # timeout, missing exe, permission — none of it is ours to fix here.
-        _debug(payload_raw, f"chain invocation failed: {chain[:1]}")
+        _debug(payload_raw, "chain invocation failed")
 
 
 # ── entry point ───────────────────────────────────────────────────────────────
@@ -518,6 +561,9 @@ def main(argv: "list[str] | None" = None) -> int:
     Codex is never handed a failure."""
     import time
     argv = list(sys.argv[1:] if argv is None else argv)
+    if len(argv) == 2 and argv[0] == "--event":
+        from cairn.codex_events import main as capture_event
+        return capture_event(argv[1])
     chain, payload_raw = _parse_argv(argv)
 
     # ── capture, wrapped so ANYTHING short-circuits to the chain ──────────────
@@ -529,7 +575,7 @@ def main(argv: "list[str] | None" = None) -> int:
             # human running the hook by hand for a smoke test wants the receipt.
             print(f"cairn: captured {n} codex conversation turn(s)")
     except Exception:
-        # the catch-all the contract promises: log raw payload + traceback, then
+        # the catch-all the contract promises: log a content-free reason, then
         # fall through to the chain. Capture is best-effort; the chain is not.
         _debug(payload_raw, "unhandled exception in capture — chained anyway")
 

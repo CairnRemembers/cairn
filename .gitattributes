@@ -1,3 +1,16 @@
+# Keep release source and hash-pinned bundle text stable across platforms.
+.gitattributes text eol=lf
+NOTICE text eol=lf
+*.toml text eol=lf
+CHANGELOG.md text eol=lf
+CONTRIBUTING.md text eol=lf
+QUICKSTART.md text eol=lf
+README.md text eol=lf
+cairn/** text=auto eol=lf
+tests/** text=auto eol=lf
+docs/** text=auto eol=lf
+.github/** text=auto eol=lf
+
 # Shell scripts must stay LF so the shebang works when a Windows checkout is run
 # through WSL / Git Bash (CRLF turns "#!/usr/bin/env bash" into "bash\r" -> exit 127).
 *.sh text eol=lf

@@ -239,11 +239,11 @@ def reset_session(v: Vault, session: str, drop_turns: bool = False) -> int:
     real captured timeline). Append-only: status->void, never deleted."""
     try:
         n = v.conn.execute(
-            "UPDATE nodes SET status='void' WHERE session=? AND status!='void' "
+            "UPDATE nodes SET status='void', memory_tier=2 WHERE session=? AND status!='void' "
             "AND model LIKE 'distilled:%'", (session,)).rowcount
         if drop_turns:
             n += v.conn.execute(
-                "UPDATE nodes SET status='void' WHERE session=? AND status!='void' "
+                "UPDATE nodes SET status='void', memory_tier=2 WHERE session=? AND status!='void' "
                 "AND kind='conversation_turn'", (session,)).rowcount
         if n:
             # bulk accountability: ONE audit node covers the whole reset, in

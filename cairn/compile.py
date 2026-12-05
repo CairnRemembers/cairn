@@ -11,6 +11,7 @@ The 60% that was missing before — user intent + reasoning turns +
 what changed since last time.
 """
 from __future__ import annotations
+import json
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -20,7 +21,15 @@ if TYPE_CHECKING:
 
 
 def compile_session(vault: "Vault", session_id: str, output_dir: Path) -> Path:
-    nodes = vault.session_nodes(session_id)
+    # Separate source-context artifacts are not agent conclusions or intent.
+    # Explicit read/search remains available; inherited PROTOCOL omits them.
+    def source_context(row):
+        try:
+            tags = json.loads(row['tags'] or '[]')
+            return isinstance(tags, list) and 'app-context:block' in tags
+        except (TypeError, ValueError, KeyError, IndexError):
+            return False
+    nodes = [r for r in vault.session_nodes(session_id) if not source_context(r)]
 
     output_dir.mkdir(parents=True, exist_ok=True)
     out = output_dir / "PROTOCOL.md"
@@ -372,9 +381,11 @@ def compile_session(vault: "Vault", session_id: str, output_dir: Path) -> Path:
 
     # ── close the golden-angle feedback loop ──────────────────────────────────
     # Correlate what was LOADED against what APPEARED in compiled output.
-    # Hit → compiled_hits++ and FSRS stability grows (successful recall).
-    # Miss from middle → underattended next session (front-loaded).
-    # This is the self-correcting part — placement learns from attention.
+    # A "hit" means the compiler printed the node's id in THIS PROTOCOL.md:
+    # generated-context INCLUSION, not evidence that any model used the node.
+    # Hit → compiled_hits++ (per-compile telemetry); FSRS stability grows at
+    # most once per (node, session). Miss from middle → underattended next
+    # session (front-loaded). Placement learns from attention.
     try:
         from cairn.schedule import update_compiled_hits, PositionRecord
 
@@ -384,7 +395,11 @@ def compile_session(vault: "Vault", session_id: str, output_dir: Path) -> Path:
         hot_rows = vault.conn.execute(
             "SELECT id FROM nodes WHERE memory_tier=0 AND status='active'"
         ).fetchall()
-        loaded_ids = [r["id"] for r in nodes] + [r["id"] for r in hot_rows]
+        # De-duplicated: a tier-0 node from this session arrives via BOTH the
+        # session nodes and the vault-wide hot query, which would give it two
+        # load ticks in one compile.
+        loaded_ids = list(dict.fromkeys(
+            [r["id"] for r in nodes] + [r["id"] for r in hot_rows]))
 
         # Each compile is a recall test: every loaded node gets a load tick,
         # middle third of the load order gets a middle tick. Position order
@@ -399,21 +414,29 @@ def compile_session(vault: "Vault", session_id: str, output_dir: Path) -> Path:
 
         hits = update_compiled_hits(records, compiled_text, loaded_ids)
 
-        # FSRS: citation in compiled output = successful recall → stability grows.
-        # Growth factor 1.6 per recall, capped at 365 days (a year-stable memory).
-        cited_ids = []
-        for nid, hit in hits.items():
-            if hit:
-                row = vault.get(nid)
-                if row:
-                    new_stability = min(365.0, (row["stability_days"] or 1.0) * 1.6)
-                    vault.set_stability(nid, new_stability)
-                    cited_ids.append(nid)
-
-        # attention ledger: mark every shown-receipt for cited nodes — the
-        # ledger row goes from "shown" to "shown AND used", which is the
-        # signal the scheduler learns placement from
-        vault.mark_cited(cited_ids)
+        # Inclusion is a detector observation about THIS session, recorded
+        # separately (node_use_events, evidence_type 'compiled_output'). It is
+        # never written onto attention_ledger: the compiler printing an id says
+        # nothing about which exposure, if any, a model used, so it no longer
+        # marks any receipt cited. compiled_hits / total_loads above stay
+        # matched per-compile telemetry so attention efficiency does not decay
+        # on recompiles; only durability is gated on the session-idempotent
+        # record, so compiling a session again cannot compound stability.
+        # Factor 1.6, cap 365 days, unchanged. If recording fails it returns an
+        # empty set and no stability is applied (under-credit, never over-credit).
+        included = [nid for nid, hit in hits.items() if hit]
+        newly_included = vault.record_node_use(
+            included, session_id, "compiled_output")
+        for nid in included:
+            if nid not in newly_included:
+                continue
+            row = vault.get(nid)
+            if row:
+                new_stability = min(365.0, (row["stability_days"] or 1.0) * 1.6)
+                # Durability only: last_injected is exposure history (written by
+                # actual showings), and compiling is not a showing. A never-shown
+                # note keeps NULL, so it keeps its first-airing priority.
+                vault.set_stability(nid, new_stability, preserve_last_injected=True)
 
         vault.save_position_records(records)
     except Exception:
@@ -439,8 +462,10 @@ def compile_session(vault: "Vault", session_id: str, output_dir: Path) -> Path:
         corpus = (compiled_text + " " + " ".join(
             (r["episodic_text"] or r["query"] or "") for r in sess_rows)).lower()
         shown = vault.conn.execute(
-            "SELECT DISTINCT node_id FROM attention_ledger "
-            "WHERE session=? AND channel='hook' AND cited=0", (session_id,)
+            "SELECT a.id, a.node_id FROM attention_ledger a "
+            "WHERE a.session=? AND a.channel='hook' AND a.cited=0 AND a.id=("
+            "SELECT MAX(b.id) FROM attention_ledger b WHERE b.node_id=a.node_id "
+            "AND b.session=a.session AND b.channel='hook')", (session_id,)
         ).fetchall()
         used = []
         for sr in shown:
@@ -450,24 +475,38 @@ def compile_session(vault: "Vault", session_id: str, output_dir: Path) -> Path:
             gist = (node["gist"] or node["query"] or "").lower()
             terms = {t for t in _re.findall(r"[a-z][a-z0-9]{4,}", gist) if t not in _STOP}
             if sum(1 for t in terms if t in corpus) >= 2:
-                used.append(sr["node_id"])
+                used.append((sr["id"], sr["node_id"]))
         if used:
             now = datetime.now(timezone.utc).isoformat()
+            credited = []
             with vault.conn:
-                vault.conn.executemany(
-                    "UPDATE attention_ledger SET cited=1, cited_at=? "
-                    "WHERE node_id=? AND session=? AND channel='hook' AND cited=0",
-                    [(now, nid, session_id) for nid in used])
+                for rid, nid in used:
+                    # Mark exactly the receipt selected above, once. Only rows
+                    # this call actually flipped earn the stability boost, so
+                    # concurrent compiles cannot both credit one exposure.
+                    cur = vault.conn.execute(
+                        "UPDATE attention_ledger SET cited=1, cited_at=? "
+                        "WHERE id=? AND cited=0", (now, rid))
+                    if cur.rowcount == 1:
+                        credited.append(nid)
             # close the FSRS loop for the hook channel too (2026-07-03): these
             # "used" marks previously fed the ledger but never stability, so a
             # hook-shown node stayed at stability 1.0 = max pressure forever —
             # half the hoarding machine. Gentler growth than a compiled-text
-            # citation (×1.3 vs ×1.6): the term-overlap proxy is noisier.
-            for nid in used:
+            # inclusion (×1.3 vs ×1.6): term overlap is PROXY evidence of use,
+            # not proof. Each showing keeps its own receipt outcome above, but
+            # durability grows at most once per (node, session): a node pushed
+            # twice in one session is one recall, not two.
+            newly_overlapping = vault.record_node_use(
+                credited, session_id, "hook_term_overlap")
+            for nid in credited:
+                if nid not in newly_overlapping:
+                    continue
                 row = vault.get(nid)
                 if row:
                     vault.set_stability(
-                        nid, min(365.0, (row["stability_days"] or 1.0) * 1.3))
+                        nid, min(365.0, (row["stability_days"] or 1.0) * 1.3),
+                        preserve_last_injected=True)
     except Exception:
         pass  # telemetry must never break compile
 
@@ -477,7 +516,7 @@ def compile_session(vault: "Vault", session_id: str, output_dir: Path) -> Path:
     # demoted to warm, where due-pressure still rotates it honestly. Nothing
     # is deleted (append-only holds; tier is scheduling metadata, explicitly
     # allowed by the immutability trigger). The human's pin outranks decay:
-    # flagged nodes are exempt.
+    # flagged nodes are exempt, and set_tier_auto skips owner tier pins (D2).
     try:
         stale_hot = vault.conn.execute("""
             SELECT n.id FROM nodes n
@@ -490,7 +529,7 @@ def compile_session(vault: "Vault", session_id: str, output_dir: Path) -> Path:
               AND julianday('now') - julianday(n.timestamp) > 14
         """).fetchall()
         for r in stale_hot:
-            vault.set_tier(r["id"], 1)
+            vault.set_tier_auto(r["id"], 1, expected=0)
     except Exception:
         pass  # decay is hygiene — never break compile
 

@@ -1,6 +1,7 @@
 # Cairn installer (Windows) — build knowledge, leave signals.
 # Run from the cairn folder:  .\install.ps1
 # Installs the package + dependencies, then verifies with `cairn doctor`.
+param([switch]$DesktopShortcut)
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot   # the repo root (where pyproject.toml lives)
 
@@ -23,6 +24,13 @@ if (-not $py) {
     exit 1
 }
 Write-Host "  python: $py"
+
+# Shortcut-only mode never reaches dependency installation or imports torch.
+if ($DesktopShortcut) {
+    # The launcher sets IconLocation to packaged cairn/assets/cairn-app.ico.
+    & $py -X utf8 -B -m cairn.desktop_launcher --install-shortcut
+    exit $LASTEXITCODE
+}
 
 # 2. PyTorch - install the CPU-only build first so a normal Windows install stays
 #    ~1.5 GB instead of pulling a ~4.6 GB CUDA stack a CPU box never uses. Any
@@ -69,6 +77,7 @@ Write-Host ""
 # 5. next steps
 Write-Host ""
 Write-Host "  next steps:" -ForegroundColor DarkYellow
+Write-Host "    .\install.ps1 -DesktopShortcut       # create the Cairn Windows desktop app icon"
 Write-Host "    python -X utf8 -m cairn setup         # turn on memory (recommended) - handles Claude + Codex"
 Write-Host "    python -X utf8 -m cairn dashboard     # the brain at http://localhost:7331"
 Write-Host "    python -X utf8 -m cairn note 'first signal'"

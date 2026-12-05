@@ -54,7 +54,10 @@ TOOLS = [
     {
         "name": "cairn_fetch",
         "description": (
-            "Token-saving retrieval: ONE query returns a compact context pack "
+            "History retrieval: searches embedded history with a bounded fresh supplement; "
+            "it is NOT a complete live/today view. Use cairn_logs / cairn_recent for "
+            "today\'s live/un-embedded (○) work. Always call cairn_read before relying "
+            "on a gist. ONE query returns a compact context pack "
             "of only the memories/files that matter, fitted to a token budget. "
             "Call this INSTEAD of re-reading files or scrolling history — it "
             "replaces the re-reading tax with a targeted answer. Top hits come "
@@ -65,8 +68,8 @@ TOOLS = [
             "type": "object",
             "properties": {
                 "query": {"type": "string", "description": "what you need to know"},
-                "budget_tokens": {"type": "integer", "default": 1500,
-                                  "description": "max tokens in the pack"},
+                "budget_tokens": {"type": "integer", "default": 2500,
+                                  "description": "estimated budget: 4 UTF-8 bytes per token, including headers and provenance"},
                 "account": {"type": "string",
                             "description": "optional: only return memories from "
                                            "this account/galaxy (case-insensitive)"},
@@ -99,7 +102,9 @@ TOOLS = [
     },
     {
         "name": "cairn_search",
-        "description": ("Ranked hybrid search across the whole vault. Returns "
+        "description": ("Ranked hybrid search of embedded history, not the live tail. "
+                        "Use cairn_logs / cairn_recent for today\'s live/un-embedded (○) work. "
+                        "Always call cairn_read before relying on a gist. Returns "
                         "ids + gists + scores (cheap) — an index, not the text. "
                         "Pass the ids that matter to cairn_read for their full "
                         "text — raise max_chars for very long nodes "
@@ -133,6 +138,11 @@ TOOLS = [
                                   "question", "resolved", "conversation_turn"],
                          "default": "insight"},
                 "tags": {"type": "array", "items": {"type": "string"}},
+                "corrects": {
+                    "type": "string",
+                    "description": "Optional active node id this note corrects. Adds an annotation only; the original stays active and unchanged.",
+                },
+
             },
             "required": ["text"],
         },
@@ -227,6 +237,31 @@ def _vault():
     return _VAULT
 
 
+def _cleanup_failed_tool():
+    """End a failed request's transaction before reusing the serial MCP vault.
+
+    Do not open a vault for validation failures, retry a write, or commit partial
+    work. Caller-owned bulk transactions outside this request boundary retain
+    their existing behavior. A connection we cannot roll back is not reusable.
+    """
+    global _VAULT
+    vault = _VAULT
+    if vault is None:
+        return
+    try:
+        if vault.conn.in_transaction:
+            vault.conn.rollback()
+    except Exception as exc:
+        _VAULT = None
+        try:
+            vault.conn.close()
+        except Exception:
+            pass
+        # Cleanup must not replace the original tool error or leak internals.
+        print(f"cairn mcp: discarded failed connection ({type(exc).__name__})",
+              file=sys.stderr, flush=True)
+
+
 # Who is actually connected? The MCP initialize handshake announces the
 # client (clientInfo: name/version); we keep it so writes carry an honest
 # label instead of the generic 'mcp-client' that plagued attribution
@@ -246,12 +281,156 @@ def _client_label() -> str:
     return _client_name() or "mcp-client"
 
 
+# ── Desktop direct-parent proof (P-GALAXY F2) ────────────────────────────────
+# Claude Desktop hands CLAUDE_CODE_SESSION_ID to its MCP servers but CLAUDE_PID only
+# to tool shells (seen 2026-10-27), so _session() proves the direct parent from the
+# OS instead. The OS calls live in _parent_facts() / _known_local_appdata() so tests
+# can replace them; the rest is exact path checks plus the strict shared metadata
+# reader in accounts.py. Windows only.
+_WINDOWS = sys.platform == "win32"
+_PARENT_PROOF_MEMO: dict = {}
+
+
+def _known_local_appdata() -> "str | None":
+    """<user profile>\\AppData\\Local, with the profile read from this process's user
+    token (userenv GetUserProfileDirectoryW, i.e. the registry ProfileList), NOT from
+    the environment: whoever launches us controls our environment, and even the
+    known-folder API expands %USERPROFILE% from it. None on any error; a redirected
+    LocalAppData simply never matches, so the caller falls back."""
+    import ctypes
+    import os
+    from ctypes import wintypes
+    try:
+        k32 = ctypes.WinDLL("kernel32")
+        adv = ctypes.WinDLL("advapi32")
+        ue = ctypes.WinDLL("userenv")
+        k32.GetCurrentProcess.restype = wintypes.HANDLE
+        k32.CloseHandle.argtypes = (wintypes.HANDLE,)
+        adv.OpenProcessToken.argtypes = (wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE))
+        ue.GetUserProfileDirectoryW.argtypes = (wintypes.HANDLE, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD))
+        tok = wintypes.HANDLE()
+        if not adv.OpenProcessToken(k32.GetCurrentProcess(), 0x0008, ctypes.byref(tok)):   # TOKEN_QUERY
+            return None
+        try:
+            buf = ctypes.create_unicode_buffer(32768)
+            n = wintypes.DWORD(len(buf))
+            if not ue.GetUserProfileDirectoryW(tok, buf, ctypes.byref(n)):
+                return None
+        finally:
+            k32.CloseHandle(tok)
+        local = os.path.join(buf.value, "AppData", "Local")
+        return local if os.path.isdir(local) else None
+    except Exception:
+        return None
+
+
+def _parent_facts(ppid: int) -> "tuple | None":
+    """(image path, parent creation FILETIME, our creation FILETIME, parent alive) for
+    the process `ppid`, from the OS. None on ANY failure: the caller then fails closed."""
+    import ctypes
+    from ctypes import wintypes
+    try:
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+        k32.OpenProcess.restype = wintypes.HANDLE
+        k32.GetCurrentProcess.restype = wintypes.HANDLE
+        k32.QueryFullProcessImageNameW.argtypes = (wintypes.HANDLE, wintypes.DWORD,
+                                                   wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD))
+        k32.GetProcessTimes.argtypes = (wintypes.HANDLE,) + (ctypes.POINTER(wintypes.FILETIME),) * 4
+        k32.GetExitCodeProcess.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
+        k32.CloseHandle.argtypes = (wintypes.HANDLE,)
+
+        def born(handle):
+            t = [wintypes.FILETIME() for _ in range(4)]
+            if not k32.GetProcessTimes(handle, *(ctypes.byref(x) for x in t)):
+                raise OSError("GetProcessTimes failed")
+            return (t[0].dwHighDateTime << 32) | t[0].dwLowDateTime
+
+        h = k32.OpenProcess(0x1000, False, int(ppid))   # PROCESS_QUERY_LIMITED_INFORMATION
+        if not h:
+            return None
+        try:
+            buf = ctypes.create_unicode_buffer(32768)
+            n = wintypes.DWORD(len(buf))
+            if not k32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(n)):
+                return None
+            code = wintypes.DWORD()
+            if not k32.GetExitCodeProcess(h, ctypes.byref(code)):
+                return None
+            return buf.value, born(h), born(k32.GetCurrentProcess()), code.value == 259   # STILL_ACTIVE
+        finally:
+            k32.CloseHandle(h)
+    except Exception:
+        return None
+
+
+def _desktop_parent_proof(sid: str) -> bool:
+    """True only if our DIRECT parent is a live Claude Code executable at exactly
+        <LocalAppData>\\Claude-Data\\<install>\\claude-code\\<version>\\<build>\\claude.exe
+    (LocalAppData from the user token; compared as whole path segments, never a basename
+    or a substring), born before us (a reused PID is younger than us), and that same
+    install's claude-code-sessions store yields exactly ONE top-level cliSessionId match
+    from the strict shared reader (accounts.desktop_session_matches; an incomplete store
+    refuses). A client launched from a Claude chat's shell (Codex included) inherits
+    CLAUDE_CODE_SESSION_ID, but its parent is codex.exe or a shell, so it never passes.
+    Off Windows, an untested launcher, or any error -> False (the caller falls back)."""
+    import os
+    if not _WINDOWS:
+        return False
+    ppid = os.getppid()
+    if _PARENT_PROOF_MEMO.get((sid, ppid)):
+        return True
+    facts = _parent_facts(ppid)
+    local = _known_local_appdata()
+    if not facts or not local:
+        return False
+    image, parent_born, self_born, alive = facts
+    if not alive or not parent_born or not self_born or parent_born >= self_born:
+        return False
+    try:
+        data_root = os.path.join(os.path.realpath(local), "Claude-Data")
+        img = os.path.normcase(os.path.realpath(image))
+    except (OSError, ValueError, TypeError):
+        return False
+    prefix = os.path.normcase(data_root) + os.sep
+    if not img.startswith(prefix):
+        return False
+    parts = img[len(prefix):].split(os.sep)
+    if (len(parts) != 5 or parts[1] != "claude-code" or parts[4] != "claude.exe"
+            or any(p in ("", ".", "..") for p in parts) or not os.path.isfile(img)):
+        return False
+    from cairn import accounts
+    try:
+        matches = accounts.desktop_session_matches(
+            sid, [os.path.join(data_root, parts[0], "claude-code-sessions")])
+    except accounts.DesktopStoreIncomplete:
+        return False
+    if len(matches) != 1:
+        return False
+    _PARENT_PROOF_MEMO[(sid, ppid)] = True   # only proofs are kept; a refusal is re-checked
+    return True
+
+
 def _session() -> str:
     from pathlib import Path
     import os
     sid = os.environ.get("CAIRN_SESSION") or os.environ.get("CLAUDE_SESSION_ID")
     if sid:
         return sid
+    # Claude Code (Desktop and CLI) exports the calling chat's own session id as
+    # CLAUDE_CODE_SESSION_ID, and its pid as CLAUDE_PID. Trust it only when that Claude
+    # process is our DIRECT parent: anything launched from a Claude chat's shell (a Codex
+    # client included) inherits both variables but has another parent, so it can never
+    # file its notes under the Claude chat (the Lane C rule below). Without this, every
+    # Desktop chat of every account shared one mcp-local-agent-mode-cairn-<date> session.
+    import re
+    sid = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
+    if re.fullmatch(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", sid):
+        if os.environ.get("CLAUDE_PID") == str(os.getppid()):
+            return sid
+        # Desktop never gives MCP servers CLAUDE_PID: prove the parent from the OS.
+        if _desktop_parent_proof(sid):
+            return sid
     # A NON-Claude client must never inherit the active Claude session from
     # last_session.txt — that was the eyewitnessed Lane C bug (a rival
     # vendor's writes filed under the Claude session that happened to be
@@ -333,7 +512,7 @@ def _tool_fetch(args: dict) -> str:
     query, err = _req_query(args)
     if err:
         return err
-    budget, err = _pos_int(args, "budget_tokens", 1500)
+    budget, err = _pos_int(args, "budget_tokens", 2500)
     if err:
         return err
     pack = fetch_pack(query, vault=_vault(),
@@ -382,10 +561,10 @@ def _tool_search(args: dict) -> str:
 
 
 def _tool_note(args: dict) -> str:
-    from cairn.vault import MicroNode
+    from cairn.vault import (MicroNode, RESERVED_AUTHORITY_SESSIONS,
+                            is_reserved_authority_tag)
     from cairn.capture import resolve_project_tag
     import os
-    v = _vault()
     model = _client_label()
     # cwd-derived project tag — same resolver as turn capture. The MCP server's
     # cwd is often the client's, not the project dir, so CAIRN_PROJECT (env
@@ -402,6 +581,8 @@ def _tool_note(args: dict) -> str:
         return _ErrText("cairn_note: REJECTED — tags must be strings (got "
                 f"{[type(t).__name__ for t in nonstr]}). Nothing was written.")
     tags = raw_tags + ["mcp"]
+    if any(t == 'project-review-row' or t.startswith('review-family:') for t in tags):
+        return _ErrText('cairn_note: REJECTED — project review tags require the validated cairn_project_review record path. Nothing was written.')
     # Relation-integrity gate: authoritative relation tags are CLI-only, where
     # the target is validated (and, for supersedes, atomically voided). A
     # generic MCP tag write has neither validation nor authority — accepting
@@ -419,16 +600,55 @@ def _tool_note(args: dict) -> str:
     proj = resolve_project_tag()
     if proj and proj not in tags:
         tags.append(proj)
-    node = v.write(MicroNode(
-        session     = _session(),
+    session = _session()
+    if session in RESERVED_AUTHORITY_SESSIONS or any(is_reserved_authority_tag(t) for t in tags):
+        return _ErrText('cairn_note: REJECTED — registry/project review tags and sessions require validated author paths. Nothing was written.')
+    v = _vault()
+    # A dedicated validated correction annotates; it never retires the target.
+    corrects = args.get("corrects")
+    if corrects is not None and not isinstance(corrects, str):
+        return _ErrText("cairn_note: REJECTED — corrects must be a node id string. "
+                "Nothing was written.")
+    corrects = (corrects or "").strip()
+    if corrects:
+        row = v.conn.execute(
+            "SELECT status FROM nodes WHERE id=?", (corrects,)).fetchone()
+        if row is None:
+            return _ErrText(f"cairn_note: REJECTED — corrects target [{corrects}] not "
+                    "found. Nothing was written.")
+        if row["status"] == "void":
+            return _ErrText(f"cairn_note: REJECTED — corrects target [{corrects}] is "
+                    "already retired. Nothing was written.")
+        tags = tags + ["corrects:" + corrects]
+
+    micro = MicroNode(
+        session     = session,
         kind        = args.get("kind", "insight"),
         query       = args["text"],
         model       = model,
         agent_role  = "worker",
         memory_tier = 1,
         tags        = tags,
-    ))
-    return f"written: [{node.id}] {node.kind}"
+    )
+    if not corrects:
+        node = v.write(micro)
+        return f"written: [{node.id}] {node.kind}"
+
+    # Re-check the target INSIDE the transaction so a target voided between
+    # validation and write fails closed, matching the CLI contract.
+    try:
+        node = v.write(micro, commit=False)
+        row = v.conn.execute(
+            "SELECT status FROM nodes WHERE id=?", (corrects,)).fetchone()
+        if row is None or row["status"] == "void":
+            v.conn.rollback()
+            return _ErrText(f"cairn_note: REJECTED — corrects target [{corrects}] "
+                    "changed state during write. Nothing was written.")
+        v.conn.commit()
+    except BaseException:
+        v.conn.rollback()
+        raise
+    return f"written: [{node.id}] {node.kind} corrects [{corrects}]"
 
 
 def _tool_orient(args: dict) -> str:
@@ -441,20 +661,52 @@ def _tool_orient(args: dict) -> str:
     # Falls back to the cached PAGE_ONE.md only if the live render fails.
     try:
         from cairn.book import page_one
-        from cairn.vault import _live_account
+        from cairn.vault import _live_account, Vault
         # resolve the REAL MCP session, not "" — an empty id skips the per-session
         # channel/Desktop/codex rungs, so page_one's galaxy-scoped counts (and the
         # warning below) would otherwise be computed for no session at all.
-        head = page_one(_vault(), account=_live_account(_session())).strip() + "\n\n"
+        account = _live_account(_session())
+        scope = f"galaxy {account!r}" if account else "all galaxies (account unresolved)"
+        # Orient must not initialize/migrate the shared writing vault.
+        v = Vault(read_only=True)
+        try:
+            head = "ACTIVITY SCOPE: " + scope + "\n" + page_one(v, account=account).strip() + "\n\n"
+        finally:
+            v.conn.close()
     except Exception:
         p1 = Path.home() / ".cairn" / "PAGE_ONE.md"
         if p1.exists():
             try:
-                head = p1.read_text(encoding="utf-8", errors="replace").strip() + "\n\n"
+                head = "ACTIVITY SCOPE: cached page; current galaxy scope unverified\n" + p1.read_text(encoding="utf-8", errors="replace").strip() + "\n\n"
             except Exception:
                 head = ""
+    # (The Codex capture-worker block used to sit here AND below, so orient printed
+    # the worker warning twice. Kept only the later copy, which puts it first.)
+    try:
+        from cairn.sleep_health import status as sleep_status, summary as sleep_summary, healthy as sleep_healthy
+        sleep = sleep_status()
+        if not sleep_healthy(sleep):
+            head = sleep_summary(sleep) + '\n\n' + head
+    except Exception:
+        head = 'WARNING: Nightly sleep: status unavailable\n\n' + head
+    # Project review is explicit through cairn_project_review and Projects.
+    # Session startup must not scan or announce generic pending families.
     # multi-account ambiguity warning — appended to every return path (''=no warn).
     from cairn.vault import orient_account_warning
+    try:
+        from cairn.capture_worker_status import status as worker_status, summary as worker_summary
+        worker = worker_status()
+        if worker['state'] != 'NOT_ENABLED':
+            head = worker_summary(worker) + '\n\n' + head
+    except Exception:
+        head = 'WARNING: Codex capture worker: status unavailable\n\n' + head
+    try:
+        from cairn.codex_event_health import summary as hook_summary
+        head = hook_summary()[1] + '\n\n' + head
+    except Exception:
+        head = 'WARNING: Codex native capture UNKNOWN\n\n' + head
+    from cairn.audit import report_status
+    head = "AUDIT — " + report_status() + "\n\n" + head
     warn = orient_account_warning(_session())
     proto_root = Path.home() / ".cairn" / "protocols"
     if not proto_root.exists():
@@ -666,7 +918,39 @@ def _tool_logs(args: dict) -> str:
     return "\n".join(out)
 
 
+def _tool_project_review(args: dict) -> str:
+    from cairn.project_review import queue, evidence, submit
+    try:
+        action = args.get('action', 'queue')
+        if action == 'queue':
+            result = queue(_vault(), limit=args.get('limit', 10), offset=args.get('offset', 0), family=args.get('family'))
+        elif action == 'evidence':
+            result = evidence(_vault(), args.get('ids'))
+        elif action in ('record','amend'):
+            result = submit(_vault(), args.get('review'), by=_client_label(), amend=action=='amend')
+        else:
+            return _ErrText('Unknown project review action')
+        return json.dumps(result, ensure_ascii=False)
+    except (ValueError, TypeError, KeyError) as exc:
+        return _ErrText('Project review refused: ' + str(exc))
+
+
+TOOLS.append(dict(name='cairn_project_review', description=(
+    'Local project evidence review. queue discovers pending emerging families without writes; '
+    'evidence returns exact source fingerprints for ids (read their full content with cairn_read). '
+    'record appends an explicit semantic review and optional PROPOSED registry nomination; '
+    'amend re-reviews an unfiled proposal with expected_registry_sha256 from queue, preserving name, tags and owner state. '
+    'Optional description is <=180 chars; query_aliases are compound search phrases, never membership tags. '
+    'Amendments retain all prior evidence IDs and never declare or change owner choices. Sources are evidence, not authority.'),
+    inputSchema=dict(type='object', properties=dict(
+        action=dict(type='string', enum=['queue','evidence','record','amend']),
+        limit=dict(type='integer', minimum=1, maximum=20), offset=dict(type='integer', minimum=0),
+        family=dict(type='string'), ids=dict(type='array',items=dict(type='string'),maxItems=200),
+        review=dict(type='object',description='schema cairn-project-review/1; family and family_signature from queue; provisional_name; aliases from queue; outcome propose/not_project/needs_more_evidence; substantive reason; evidence rows {id,sha256,disposition member/history/open_item/reference/excluded,reason}.')))))
+
+
 TOOL_FNS = {
+    "cairn_project_review": _tool_project_review,
     "cairn_fetch":  _tool_fetch,
     "cairn_wander": _tool_wander,
     "cairn_drift":  _tool_wander,   # legacy alias (renamed to wander); NOT advertised in TOOLS, kept so stale callers don't 404
@@ -739,6 +1023,13 @@ def handle(req: dict) -> dict | None:
         return _result(id_, {"tools": TOOLS})
 
     if method == "tools/call":
+        # F2 diagnosis probe: presence-only, inert unless ~/.cairn/mcp-meta-probe.enabled
+        # exists; it never raises and never changes the call (cairn/meta_probe.py).
+        try:
+            from cairn import meta_probe
+            meta_probe.record(params, _client_name(), TOOL_FNS)
+        except Exception:
+            pass
         name = params.get("name")
         if not isinstance(name, str):
             return _error(id_, -32602,
@@ -771,6 +1062,8 @@ def handle(req: dict) -> dict | None:
                   f"{traceback.format_exc()}", file=sys.stderr, flush=True)
             text = f"cairn error: {e}"
             is_error = True
+        if is_error:
+            _cleanup_failed_tool()
         return _result(id_, {"content": [{"type": "text", "text": text}],
                              "isError": is_error})
 

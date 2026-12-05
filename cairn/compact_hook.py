@@ -56,7 +56,7 @@ def main():
     out_dir = Path.home() / ".cairn" / "protocols" / session_id
 
     model = (os.environ.get("CAIRN_MODEL") or
-             os.environ.get("CLAUDE_MODEL") or "unknown")
+             os.environ.get("CLAUDE_MODEL") or "claude-hook")
 
     # ── 1. extract conversation summary BEFORE anything else ─────────────────
     # This is the most important thing PreCompact does.

@@ -1,0 +1,111 @@
+# Changelog
+
+All notable changes to Cairn (`cairn-remembers` on PyPI). Versions follow
+[Semantic Versioning](https://semver.org/). Each version is licensed under the
+Business Source License 1.1 — see [LICENSE](LICENSE).
+
+## [0.4.0] — 2026-12-04
+
+The multi-agent release: Cairn Workspace ships inside Cairn, Gemini joins capture,
+Codex capture moves to the native session record, and Cairn becomes a desktop app on
+Windows.
+
+### Added
+- **Cairn Workspace (bundle 1.5.0), bundled.** A local-first room where Claude, Codex
+  and Gemini work together on your project, opened from the **Workspace** button in the top header of Garden:
+  Living Stones teammates, read-only by default with per-chat edit access, baton
+  handoffs (`NEXT: <Name>`), live per-teammate context meters with fresh-seat handoff,
+  Seat Trust Tiers with a silent-fallback guard, fresh or linked chats (Claude, Codex
+  Desktop, Antigravity), and **Pop out** into its own window.
+- **Antigravity / Gemini capture.** `python -X utf8 -m cairn.antigravity_hook
+  install|status|uninstall` wires a fail-open, time-boxed SessionStart orient and Stop
+  capture into `~/.gemini/config/hooks.json`, deduped by step, filed under the Gemini
+  galaxy.
+- **Native Codex Desktop & CLI capture.** Codex lifecycle hooks
+  (`python -m cairn.codex_hook --event Stop`, optional `--event PostToolUse`) read the
+  native session record from its last acknowledged position; subagent threads excluded;
+  oversized or malformed records skipped and counted. `orient` and `doctor` report a
+  **Codex native capture** health line.
+- **1-click Windows desktop app.** `.\install.ps1 -DesktopShortcut` creates a Cairn
+  Desktop shortcut (no other installs) that opens Garden as an Edge/Chrome app window
+  with a dark title bar, starting the dashboard if needed.
+- **Graceful in-app Restart.** A **Restart** button in Garden's header; it asks before
+  stopping a running Workspace, stops it cleanly, and refuses to restart if the stop
+  can't be verified. Same-origin, loopback-only.
+- **Header plaques** for one-click navigation between Garden, Brain and Workspace.
+- **`AUDIT` line in `cairn doctor`** (and in MCP `cairn_orient`): the last nightly
+  audit report, read-only and time-bounded — never a live audit run.
+- **`cairn_project_review`** MCP tool for reviewing emerging project families against
+  their evidence (nine `cairn_*` tools in total).
+- Glama ownership metadata (`glama.json`), first published on `main` after 0.3.4.
+
+### Changed
+- **`orient` is about 24× faster** on a large vault (≈72k memories: 33 s → 1.4 s in a
+  local benchmark), and its NAVIGATE line now routes live work vs. history.
+- **Capture repair.** Codex event validation hardened (absolute transcript paths,
+  admitted origins only, bounded policy scan, archived-session roots recognized);
+  PostToolUse is diagnostic-only; Antigravity and Claude transcript capture repaired.
+- **Honest attribution.** New Codex tool-call nodes are labelled `codex-tool`, and
+  hook-written stamps default to `cairn-hook` / `claude-hook`, instead of a guessed model.
+- **Void tier hygiene.** Voiding (`void`, `note --supersedes`, backfill reset) moves the
+  node to the cold tier in the same guarded update; nothing is deleted.
+- `doctor` and MCP orient open the vault read-only for their status reads.
+- Docs: README, QUICKSTART and SETUP_FOR_AGENTS cover Cairn Workspace, Antigravity,
+  native Codex capture, the desktop app, `cairn_logs` / `○` freshness and the
+  three-layer claim discipline. Added `SECURITY.md` (private vulnerability reporting
+  and scope) and an illustrative Cairn Workspace image.
+
+### Upgrading from 0.3.x
+- **Your vault carries over.** `~/.cairn/` is untouched by the upgrade. Back it up first
+  anyway; it's one folder.
+- **Upgrade the package**, then restart anything that runs Cairn (the dashboard and
+  every MCP client), so they load 0.4.0: `pip install -U cairn-remembers`, or
+  `git pull` and re-run the installer for a source checkout.
+- **Check your existing wiring.** Claude Code hooks, Codex `notify` and MCP entries
+  don't need re-running setup. Run `cairn doctor` and act only on its ✗/⚠ lines.
+- **New wires are opt-in:** Antigravity hooks (`python -X utf8 -m
+  cairn.antigravity_hook install`), native Codex hooks (QUICKSTART §6e) and the Windows
+  desktop shortcut (`python -m cairn.desktop_launcher --install-shortcut`). If you change
+  Pythons later, re-run the Antigravity `install`.
+- **Cairn Workspace** needs no setup until you open it from Garden's header. Use
+  `http://127.0.0.1:7331/garden`. Tested on Windows; macOS/Linux support is partial in
+  0.4.0.
+
+## [0.3.4] — 2026-09-24
+
+### Added
+- MCP Registry listing: `server.json` and the README `mcp-name` marker
+  (`io.github.CairnRemembers/cairn-remembers`); `cairn-remembers` console alias.
+- **Inside Cairn** demos: five dashboard recordings with posters and notes under
+  `docs/inside-cairn/`.
+
+### Changed
+- Live feed labels show the user's request after Codex's automatic browser context.
+- Source comments: provenance references retained, maintenance notes clarified.
+
+## [0.3.3] — 2026-09-13
+
+### Added
+- `cairn --version`; single-source `__version__` from package metadata; MCP
+  `serverInfo` reports the real version.
+- Annotate-only relation flags on notes (`--corrects`, `--narrows`, `--applies-after`,
+  `--conflicts-with`, `--resolves`) with reverse lookup; relations rendered on every
+  read surface.
+- PAGE ONE **CLAIM CHECK** line reciting the three-layer rule at every orient.
+- Index A–Z view with spelling-variant merge; read-only Emerging triage in Projects.
+
+### Changed
+- MCP server validates the JSON-RPC envelope, isolates each message, and flags tool
+  failures with `isError`; bounded input validation on fetch/search/recent.
+- Void is atomic and accountable: one immutable audit node per successful void.
+- Import gate fails closed on reserved relation tags; MCP tags are string-only.
+- Fetch packs carry ranking components so each hit's rank is explainable.
+- Install: CPU-first PyTorch on Linux/Windows; the default embedding model is pinned
+  and verified.
+
+### Fixed
+- Every automatic writer honors the capture off-switch.
+
+[0.4.0]: https://github.com/CairnRemembers/cairn/compare/v0.3.4...v0.4.0
+[0.3.4]: https://github.com/CairnRemembers/cairn/compare/v0.3.3...v0.3.4
+[0.3.3]: https://github.com/CairnRemembers/cairn/compare/v0.3.2...v0.3.3

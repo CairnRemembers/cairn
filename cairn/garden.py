@@ -421,6 +421,10 @@ _NOT_PROJECTS = {
     "idea", "ideas", "capture", "open-items", "open-item", "open_item",
     "compact-event", "session", "launch", "security", "federation",
     "tools", "tooling",
+    # bare plumbing literals (07-31 fleet / owner INBOX 2026-08-01): capture, chat,
+    # annotation and promotion mechanics, never projects. book._BOOK_NOT_PROJECTS
+    # already carried them; tests/test_e3_garden_plumbing.py pins the two sets equal.
+    "annotation", "chat", "chat-pin", "inbox", "media", "promoted",
 }
 
 MEANING_KINDS_SQL = ("'decision','warning','open_item','resolved','insight',"
@@ -472,6 +476,7 @@ def _maturity(stability: float, kind: str) -> str:
 
 def _node_dict(r) -> dict:
     """Row → JSON-safe dict for garden cards."""
+    from cairn.daily_reader import parsed_tags
     def g(key, default=None):
         try:
             v = r[key]
@@ -496,7 +501,7 @@ def _node_dict(r) -> dict:
         "flagged":      bool(g("flagged", 0)),
         "status":       g("status", "active"),
         "last_injected": g("last_injected"),
-        "tags":         (tags := json.loads(g("tags") or "[]")),
+        "tags":         (tags := parsed_tags(g("tags"))),
         "process":      _is_process(tags, g("model", "")),
         "maturity":     _maturity(stability, kind),
     }
@@ -523,9 +528,98 @@ def _spawn_embed() -> None:
 RESOLVED_MENTION_CUTOFF = "2026-08-02"
 
 
+# ── ADE workspace, embedded in Garden ─────────────────────────────────────────
+# passive viewing never starts or recovers ADE; only a verified explicit Start POST may.
+# The existing workspace probe asks one bounded question of
+# a configured loopback port: is ADE's static stylesheet there, is it the
+# expected file, and does ADE's framing policy name THIS Garden origin exactly.
+# "reachable" proves nothing about capture or delivery. No URL comes from the
+# page; the port and expected stylesheet hash come from ~/.cairn/ade-workspace.json
+# ({"port": 56306, "release_css_sha256": "<64 hex>"}). No file = not configured.
+_WORKSPACE_FILE = Path.home() / ".cairn" / "ade-workspace.json"
+_WORKSPACE_ASSET = "/release.css"
+_WORKSPACE_MAX_BYTES = 262144
+_WORKSPACE_TIMEOUT = 1.5
+_LOOPBACK_ORIGIN = re.compile(r"http://(?:127\.0\.0\.1|localhost):[1-9][0-9]{0,4}\Z")
+
+
+def _workspace_config(path=None):
+    """(config, None) or (None, reason). Never guesses a port."""
+    path = path or _WORKSPACE_FILE
+    try:
+        raw = json.loads(Path(path).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None, "not_configured"
+    except (OSError, ValueError):
+        return None, "config_unreadable"
+    port = raw.get("port") if isinstance(raw, dict) else None
+    sha = raw.get("release_css_sha256") if isinstance(raw, dict) else None
+    if (type(port) is not int or not 1 <= port <= 65535
+            or not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{64}", sha)):
+        return None, "config_invalid"
+    return {"port": port, "sha256": sha}, None
+
+
+def _frame_ancestors(csp):
+    """Source list of the frame-ancestors directive, or None when absent."""
+    for part in (csp or "").split(";"):
+        bits = part.strip().split()
+        if bits and bits[0].lower() == "frame-ancestors":
+            return bits[1:]
+    return None
+
+
+def workspace_probe(port, expected_sha256, garden_origin, *, timeout=_WORKSPACE_TIMEOUT,
+                    connection_factory=None):
+    """One GET of ADE's static stylesheet on 127.0.0.1:port. No redirects followed,
+    no credentials, body capped. Returns {"state": ...} only; never the body."""
+    import hashlib
+    import http.client
+    if not isinstance(garden_origin, str) or not _LOOPBACK_ORIGIN.fullmatch(garden_origin):
+        return {"state": "unavailable", "reason": "garden_origin_not_loopback"}
+    conn = (connection_factory or http.client.HTTPConnection)("127.0.0.1", port, timeout=timeout)
+    try:
+        conn.request("GET", _WORKSPACE_ASSET,
+                     headers={"Host": "127.0.0.1:%d" % port, "Accept": "text/css"})
+        resp = conn.getresponse()
+        body = resp.read(_WORKSPACE_MAX_BYTES + 1)
+        status = resp.status
+        ctype = resp.getheader("Content-Type") or ""
+        csp = resp.getheader("Content-Security-Policy")
+    except (OSError, http.client.HTTPException):
+        return {"state": "not_running"}
+    finally:
+        conn.close()
+    if status != 200:                       # includes any redirect
+        return {"state": "unavailable", "reason": "unexpected_status"}
+    if not ctype.lower().startswith("text/css"):
+        return {"state": "unavailable", "reason": "not_a_stylesheet"}
+    if len(body) > _WORKSPACE_MAX_BYTES:
+        return {"state": "unavailable", "reason": "asset_too_large"}
+    if hashlib.sha256(body).hexdigest() != expected_sha256:
+        return {"state": "unavailable", "reason": "not_the_expected_workspace"}
+    allowed = _frame_ancestors(csp)
+    if allowed is None:
+        return {"state": "unavailable", "reason": "no_framing_policy"}
+    if any(not _LOOPBACK_ORIGIN.fullmatch(a) for a in allowed):
+        return {"state": "unavailable", "reason": "framing_policy_unexpected"}
+    if garden_origin not in allowed:
+        return {"state": "unavailable", "reason": "garden_origin_not_allowed"}
+    return {"state": "reachable", "url": "http://127.0.0.1:%d/" % port}
+
+
+
+# Bundled Everyday host; JavaScript integration is assembled separately.
+def _register_everyday_ade(app):
+    from cairn.workspace_host import register
+    return register(app, getattr(app.state, 'garden_origin', 'http://127.0.0.1:7331'))
+
 def register_garden(app, vault, current_session_fn) -> None:
     """Mount all /garden routes onto the dashboard's FastAPI app."""
     from fastapi.responses import HTMLResponse, JSONResponse
+    workspace_adapter = _register_everyday_ade(app)
+    from cairn.dashboard import register_restart
+    register_restart(app, workspace_adapter)
 
     # ── data endpoints ────────────────────────────────────────────────────────
 
@@ -542,17 +636,21 @@ def register_garden(app, vault, current_session_fn) -> None:
         # ?days_ago=N travels back one day at a time (travel-back),
         # keeping the one-day-one-job shape instead of an endless append.
         from datetime import datetime as _dt, timezone as _tz, timedelta as _td
-        days_ago = max(0, min(int(days_ago or 0), 3650))
-        day0 = _dt.now().astimezone().replace(
-            hour=0, minute=0, second=0, microsecond=0) - _td(days=days_ago)
-        start = day0.astimezone(_tz.utc).isoformat()
-        end = (day0 + _td(days=1)).astimezone(_tz.utc).isoformat()
-        rows = vault.conn.execute(
-            "SELECT * FROM nodes WHERE status != 'void' AND timestamp >= ? "
-            "AND timestamp < ? AND session NOT LIKE 'import-%' "
-            "ORDER BY timestamp ASC", (start, end)).fetchall()
-        return {"session": "today", "day": day0.strftime("%Y-%m-%d"),
-                "days_ago": days_ago, "nodes": [_node_dict(r) for r in rows]}
+        from cairn.daily_reader import day_scope, daily_rows, conversation_starts, session_labels
+        scope = day_scope(days_ago=days_ago)
+        rows = daily_rows(vault, scope)
+        return dict(session='today', days_ago=days_ago, **scope,
+                    nodes=[_node_dict(r) for r in rows],
+                    conversation_starts=conversation_starts(vault, {r['session'] for r in rows}),
+                    session_labels=session_labels(vault, rows))
+
+    @app.get("/api/garden/session/{session_id}/conversation")
+    def garden_daily_conversation(session_id: str, day: str | None = None, offset: int = 0):
+        from cairn.daily_reader import conversation
+        try:
+            return conversation(vault, session_id, day, offset)
+        except ValueError:
+            return JSONResponse({'error': 'Invalid calendar date'}, status_code=400)
 
     @app.get("/api/garden/justlanded")
     def garden_just_landed(before: str = ""):
@@ -787,7 +885,10 @@ def register_garden(app, vault, current_session_fn) -> None:
             from cairn.triage import triage_data
             # emerging_keys = the families the tab is showing right now, so a family the
             # owner hid stays hidden in the triage drawers too.
-            out["triage"] = _triage_sections(triage_data(vault), emerging_keys)
+            triage_payload = triage_data(vault)
+            out["triage"] = _triage_sections(triage_payload, emerging_keys)
+            from cairn.project_review import queue as review_queue
+            out['project_review'] = review_queue(vault, limit=10, triage_payload=triage_payload)
         return out
 
     @app.get("/api/garden/projects")
@@ -1321,9 +1422,8 @@ def register_garden(app, vault, current_session_fn) -> None:
         """The project registry ledger, folded — every project ever proposed,
         blessed, passed or archived (Lane B: no project ever lost)."""
         try:
-            from cairn.registry import rows
-            return {"rows": sorted(rows(vault).values(),
-                                   key=lambda s: -(s.get("evidence") or 0))}
+            from cairn.project_display import registry_cards
+            return {"rows": registry_cards(vault)}
         except Exception as exc:
             return JSONResponse({"error": str(exc)}, status_code=500)
 
@@ -1342,8 +1442,11 @@ def register_garden(app, vault, current_session_fn) -> None:
         action = str(payload.get("action") or "").strip()
         reason = str(payload.get("reason") or "").strip()[:200]
         try:
-            from cairn.registry import act
-            state = act(vault, slug, action, reason=reason, by="human")
+            from cairn.registry import act, rename_proposal
+            state = (rename_proposal(vault, slug, payload.get('name'), by='human') if action == 'rename'
+                     else act(vault, slug, action, reason=reason, by="human"))
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
         except Exception as exc:
             return JSONResponse({"error": str(exc)}, status_code=500)
         if state is None:
@@ -1523,7 +1626,8 @@ def register_garden(app, vault, current_session_fn) -> None:
         ids: set = set()
         samples: list = []
         for r in vault.conn.execute(
-                "SELECT id, tags, gist, query FROM nodes WHERE status='active'"):
+                "SELECT id, tags FROM nodes WHERE status='active' "
+                "ORDER BY timestamp, rowid"):
             try:
                 tags = json.loads(r["tags"] or "[]")
             except Exception:
@@ -1536,12 +1640,165 @@ def register_garden(app, vault, current_session_fn) -> None:
             if hit and r["id"] not in ids:
                 ids.add(r["id"])
                 if len(samples) < 3:
-                    g = (r["gist"] or (r["query"] or "")[:90] or "")
+                    # Keep the scan on the covering tag index; visit verbatim
+                    # table pages only for the three displayed samples.
+                    sample = vault.conn.execute(
+                        "SELECT gist, query FROM nodes WHERE id=?", (r["id"],)
+                    ).fetchone()
+                    g = (sample["gist"] or (sample["query"] or "")[:90] or "")
                     samples.append(g.replace("\n", " "))
         cands = [{"tag": t, "count": n} for t, n in
                  sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))][:24]
+        from cairn.project_display import find_project_names
         return {"q": q, "candidates": cands, "total": len(ids),
-                "samples": samples}
+                "samples": samples, "project_matches": find_project_names(vault, q)}
+
+    @app.get("/api/garden/waiting")
+    def garden_waiting():
+        """Waiting on you: owner-action requests folded from relay notes.
+        A VIEW only — it approves, grants and executes nothing."""
+        from cairn.owner_actions import load
+        try:
+            return {"cards": load(vault)}
+        except Exception as exc:  # never take the Desk down with it
+            return {"cards": [], "error": f"waiting-on-you unavailable ({type(exc).__name__})"}
+
+    @app.post("/api/garden/waiting/ack")
+    async def garden_waiting_ack(payload: dict | None = None):
+        """Owner says "I did this" for ONE request (by uid). Records an
+        acknowledgement only: the request note is NOT voided, nothing is
+        verified, no permission changes."""
+        from cairn.owner_actions import load, find_open_request, ACK_TAG, ACK_UID_PREFIX
+        from cairn.vault import MicroNode
+        uid = str((payload or {}).get("uid") or "")
+        hit = find_open_request(load(vault), uid) if uid else None
+        if hit is None:
+            return JSONResponse({"error": "not a single open, unacknowledged owner-action request"},
+                                status_code=409)
+        card, req = hit
+        try:
+            ack = vault.write(MicroNode(
+                session     = current_session_fn(),
+                kind        = "resolved",
+                query       = ("owner reported done (not verified): " + card["device"] + " — " + req["step"])[:400],
+                parent      = req["node"],
+                model       = "human",
+                speaker     = "user",
+                agent_role  = "curator",
+                tags        = ["garden", ACK_TAG, ACK_UID_PREFIX + uid],
+            ))
+        except BaseException:
+            vault.conn.rollback()
+            raise
+        return {"acknowledged": ack.id, "uid": uid, "request": req["node"], "verified": False}
+
+    @app.get("/garden/waiting", response_class=HTMLResponse)
+    def garden_waiting_page():
+        """No-JS fallback: the same list as plain escaped HTML."""
+        import html as _h
+        from cairn.owner_actions import load
+        try:
+            cards, err = load(vault), ""
+        except Exception as exc:
+            cards, err = [], f"unavailable ({type(exc).__name__})"
+        label = {"open": "Waiting on you", "owner_reported": "You marked done — not yet verified",
+                 "verified": "Verified done", "withdrawn": "Withdrawn"}
+        out = ["<!doctype html><meta charset=utf-8><title>Waiting on you</title>",
+               "<h1>Waiting on you</h1><p>A view of requests only. It approves nothing.</p>"]
+        if err:
+            out.append(f"<p>{_h.escape(err)}</p>")
+        for c in cards:
+            out.append(f"<h2>{_h.escape(label[c['state']])}: {_h.escape(c['device'])}"
+                       f" · {_h.escape(c['key'])}{' (conflicting instructions)' if c['conflict'] else ''}</h2><ul>")
+            for r in c["current"]:
+                out.append("<li><b>Do:</b> " + _h.escape(r["step"]) + " <b>Where:</b> " + _h.escape(r["where"])
+                           + " <b>Unlocks:</b> " + _h.escape(r["unlocks"]) + " <b>Asked by:</b> "
+                           + _h.escape(r["requester"]) + (" (unverified source)" if r["provenance"] != "local" else "")
+                           + (" — you marked this done, not yet verified" if r["acknowledged"] else "")
+                           + "</li>")
+            out.append("</ul>")
+        return HTMLResponse("".join(out))
+
+    @app.get("/api/garden/work-status")
+    def garden_work_status():
+        """Status strip: keyed works (account/marker/key lanes) + unkeyed relay summary + Claude runtime chip.
+        A VIEW of agent-reported evidence only. It approves, verifies and closes nothing.
+        Each section reports its own availability; an unavailable section is never shown as zero."""
+        from cairn import work_status as _ws
+        from cairn.owner_actions import load as _oa_load
+        try:
+            from cairn.daily_reader import work_source_metadata
+            return work_source_metadata(vault, _ws.strip_payload(vault, _oa_load))
+        except Exception as exc:
+            return JSONResponse({"error": f"status strip unavailable ({type(exc).__name__})"}, status_code=503)
+
+    @app.get("/api/garden/relay-threads")
+    def garden_relay_threads(filter: str = "all", page: int = 1):
+        """The COMPLETE unkeyed relay fold, paged (nothing dropped, nothing labelled resolved)."""
+        from cairn import work_status as _ws
+        try:
+            return _ws.page(_ws.fold(_ws.load(vault)), filter, page)
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+
+    @app.get("/garden/relay-note/{node_id}", response_class=HTMLResponse)
+    def garden_relay_note_page(node_id: str):
+        """Read-only view of ONE relay note (control block + body), for source/member navigation."""
+        import html as _h
+        from cairn import work_status as _ws
+        n = _ws.relay_note(vault, node_id)
+        if n is None:
+            return HTMLResponse("<!doctype html><meta charset=utf-8><p>Not a relay note.</p><p><a href=\"/garden/work-status\">Work status</a></p>", status_code=404)
+        e = _h.escape
+        return HTMLResponse("<!doctype html><meta charset=utf-8><title>Relay note</title>"
+                            f"<p><a href=\"/garden/work-status\">&larr; Work status</a> · <a href=\"/garden\">Garden</a></p>"
+                            f"<h1>Relay note {e(n['id'])}</h1><p>{e(n['account'])} · {e(n['marker'])} · {e(n['ts'] or '')} · "
+                            f"{'local' if n['trust'] == 'local' else 'unverified source'} · agent-reported, read-only</p>"
+                            "<pre>" + e("\n".join(n["header"])) + "</pre><pre style=\"white-space:pre-wrap\">" + e(n["body"]) + "</pre>")
+
+    @app.get("/garden/work-status", response_class=HTMLResponse)
+    def garden_work_status_page(filter: str = "all", page: int = 1):
+        """No-JS fallback: the strip and the COMPLETE paged unkeyed list as plain escaped HTML, with
+        filter-preserving previous/next, filter links, source and member links."""
+        import html as _h
+        from urllib.parse import quote, urlencode
+        from cairn import work_status as _ws
+        e = lambda s: _h.escape(str(s if s is not None else ""))
+        note = lambda i: f'<a href="/garden/relay-note/{quote(str(i), safe="")}">{e(i)}</a>'
+        q = lambda f, p: "/garden/work-status?" + urlencode({"filter": f, "page": p})
+        try:
+            res = _ws.fold(_ws.load(vault))
+        except Exception as exc:
+            return HTMLResponse(f"<!doctype html><meta charset=utf-8><h1>Work status</h1><p>Unavailable ({e(type(exc).__name__)}). "
+                                "No counts are shown because none could be computed.</p>", status_code=503)
+        out = ["<!doctype html><meta charset=utf-8><title>Work status</title>",
+               '<p><a href="/garden">&larr; Garden (Desk)</a></p><h1>Work status</h1>',
+               "<p>Agent-reported evidence only. It approves, verifies and closes nothing. ",
+               "It is not an inventory of all work: only notes with a WORK line form rows.</p><ul>"]
+        for w in res["works"]:
+            out.append("<li><b>" + e(w["label"]) + "</b> [" + e(w["account"]) + " · " + e(w["marker"]) + "] " + e(w["status"])
+                       + " · " + e(w["at"]) + " · " + e(w["trust"]) + (" · next " + e(w["next"]) + " → " + e(w["destination"]) if w["pending"] else "")
+                       + (" · CONFLICT: unverified says " + e(w["conflict"]["unverified_status"]) + " (source " + note(w["conflict"]["unverified_source"]) + ")" if w["conflict"] else "")
+                       + " · blocker: " + e(w["blocker"]) + " · approval: " + e(w["approval"]) + " · source " + note(w["source"]) + "</li>")
+        u = _ws.unkeyed_summary(res)
+        try:
+            pg = _ws.page(res, filter, page)
+        except ValueError:
+            pg = _ws.page(res, "all", 1)
+        f = pg["filter"]
+        nav = ([f'<a href="{e(q(f, pg["page"] - 1))}">&larr; previous</a>'] if pg["page"] > 1 else ["&larr; previous"]) \
+            + [f'page {pg["page"]} of {pg["pages"]} · {pg["total"]} rows'] \
+            + ([f'<a href="{e(q(f, pg["page"] + 1))}">next &rarr;</a>'] if pg["page"] < pg["pages"] else ["next &rarr;"])
+        filters = " · ".join(("<b>" + e(x) + "</b>") if x == f else f'<a href="{e(q(x, 1))}">{e(x)}</a>' for x in ("all", "unconfirmed", "conflict"))
+        out.append(f"</ul><h2>Unkeyed relay: {u['threads']} inferred threads · {u['unconfirmed_returns']} unconfirmed returns"
+                   f" · {u['conflicts']} conflicts</h2><p>Filter: {filters}</p><p class=nav>{' · '.join(nav)}</p>"
+                   f"<ol start=\"{(pg['page'] - 1) * 50 + 1}\">")
+        for t in pg["items"]:
+            out.append("<li>" + e(t["account"]) + " · " + e(t["marker"]) + " · " + e(t["status"]) + " · " + e(t["at"]) + " · " + e(t["trust"])
+                       + (" · return requested → " + e(t["destination"]) if t["pending"] else " · no return requested")
+                       + (" · CONFLICT: unverified says " + e(t["conflict"]["unverified_status"]) + " (source " + note(t["conflict"]["unverified_source"]) + ")" if t["conflict"] else "")
+                       + " · governing " + note(t["source"]) + " · members: " + ", ".join(note(m) for m in t["members"]) + "</li>")
+        return HTMLResponse("".join(out) + "</ol><p class=nav>" + " · ".join(nav) + "</p>")
 
     @app.get("/api/garden/flagged")
     def garden_flagged():
@@ -1653,9 +1910,17 @@ def register_garden(app, vault, current_session_fn) -> None:
         #     is caller-arbitrary, so session prefixes alone can NEVER close
         #     the set — but that path force-adds the "backfill" tag, which is
         #     why the tag check is load-bearing here.
-        _brow = vault.conn.execute(
-            "SELECT MIN(rowid) AS r FROM nodes "
-            "WHERE tags LIKE '%\"mention-grandfather-boundary\"%'").fetchone()
+        # Same MIN(rowid) over ALL qualifying rows, read from the narrow covering
+        # tag index when it exists; any index problem falls back to the full scan.
+        import sqlite3 as _sqlite3
+        try:
+            _brow = vault.conn.execute(
+                "SELECT MIN(rowid) AS r FROM nodes INDEXED BY idx_nodes_project_tags "
+                "WHERE tags LIKE '%\"mention-grandfather-boundary\"%'").fetchone()
+        except _sqlite3.OperationalError:
+            _brow = vault.conn.execute(
+                "SELECT MIN(rowid) AS r FROM nodes "
+                "WHERE tags LIKE '%\"mention-grandfather-boundary\"%'").fetchone()
         boundary_rowid = _brow["r"] if _brow else None
         for rr in vault.conn.execute(
                 "SELECT rowid, session, timestamp, tags, query, "
@@ -1687,19 +1952,35 @@ def register_garden(app, vault, current_session_fn) -> None:
         # importance warnings can never crowd real open items out of the
         # shared LIMIT (the bug that made the Desk show "0 open" while the
         # vault held real loops).
+        _lane_ids: set = set()
+        try:
+            from cairn.owner_actions import load as _oa_load, represented_ids as _oa_ids
+            _lane_ids = _oa_ids(_oa_load(vault))  # ids are validated hex/cloud-hex only
+        except Exception:
+            _lane_ids = set()  # on any failure, nothing is hidden: requests stay visible on the Desk
+        _LANE_SQL = ("AND id NOT IN (" + ",".join("'" + i + "'" for i in sorted(_lane_ids)) + ")"
+                     if _lane_ids else "")
         rows = vault.conn.execute(f"""
             SELECT * FROM nodes
             WHERE status='active'
-              AND kind IN ('open_item','blocker','question') {_LIVE}
+              AND kind IN ('open_item','blocker','question') {_LIVE} {_LANE_SQL}
             ORDER BY importance DESC, timestamp ASC
             LIMIT 60
         """).fetchall() + vault.conn.execute(f"""
             SELECT * FROM nodes
             WHERE status='active'
-              AND (kind='warning' OR flagged=1) {_LIVE}
+              AND (kind='warning' OR flagged=1) {_LIVE} {_LANE_SQL}
             ORDER BY timestamp DESC
             LIMIT 30
         """).fetchall()
+
+        from cairn.daily_reader import valid_due
+        rows += [r for r in vault.conn.execute(f"""
+            SELECT * FROM nodes WHERE status='active'
+              AND kind IN ('open_item','blocker','question') {_LIVE} {_LANE_SQL}
+              AND COALESCE(tags,'') LIKE '%"due:%'
+            ORDER BY timestamp ASC
+        """).fetchall() if valid_due(r["tags"])]
 
         hidden = vault.hidden_ids()   # archived/snoozed leave the Desk (stay active for the AI)
         today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
@@ -1710,8 +1991,8 @@ def register_garden(app, vault, current_session_fn) -> None:
                 continue
             _seen_desk.add(r["id"])
             n = _node_dict(r)
-            due = next((t.split(":", 1)[1] for t in n["tags"]
-                        if isinstance(t, str) and t.startswith("due:")), None)
+            from cairn.daily_reader import valid_due
+            due = valid_due(n["tags"])
             n["due"] = due
             n["overdue"] = bool(due and due < today)
             # OPEN LOOPS = open_items/blockers (plan C2). A DATED item of any of
@@ -1747,7 +2028,7 @@ def register_garden(app, vault, current_session_fn) -> None:
         # one first (`reason`). Nodes already on the Desk (open loops / dated /
         # watch / inbox) are excluded so nothing double-shows; hidden respected.
         already = {n["id"] for n in dated} | {n["id"] for n in undated} \
-                  | {n["id"] for n in watch} | {n["id"] for n in inbox} | hidden
+                  | {n["id"] for n in watch} | {n["id"] for n in inbox} | hidden | _lane_ids
         tend_by_id: dict = {}   # id → node dict (with reasons[])
 
         def _tend_add(r, reason: str):
@@ -1779,13 +2060,17 @@ def register_garden(app, vault, current_session_fn) -> None:
         # 2. fading — neglect-ranked (importance-led, FSRS-overdue tie-broken):
         #    valuable memories shown but never cited, slipping past schedule.
         for r in vault.conn.execute(f"""
-            SELECT n.*, COUNT(l.id) AS shown_cnt,
+            WITH s AS (
+                -- Ledger-first: count un-cited showings per node once, then
+                -- look up only those nodes (CROSS JOIN fixes this join order).
+                SELECT node_id, COUNT(id) AS shown_cnt FROM attention_ledger
+                WHERE cited = 0 GROUP BY node_id HAVING COUNT(id) >= 2)
+            SELECT n.*, s.shown_cnt AS shown_cnt,
                    ( (julianday('now')
                         - julianday(COALESCE(n.last_injected, '2020-01-01')))
                      / MAX(COALESCE(n.stability_days, 1.0), 0.1) ) AS neglect
-            FROM nodes n JOIN attention_ledger l ON l.node_id = n.id
-            WHERE n.status='active' AND l.cited = 0 {_LIVE_N}
-            GROUP BY n.id HAVING shown_cnt >= 2
+            FROM s CROSS JOIN nodes n ON n.id = s.node_id
+            WHERE n.status='active' {_LIVE_N}
             ORDER BY COALESCE(n.importance, 5) DESC, neglect DESC, shown_cnt DESC
             LIMIT 8
         """).fetchall():
@@ -2854,7 +3139,8 @@ def register_garden(app, vault, current_session_fn) -> None:
         if not row:
             return JSONResponse({"error": "not found"}, status_code=404)
         tier = max(0, (row["memory_tier"] or 1) - 1)
-        vault.set_tier(node_id, tier)
+        # D2: the owner's choice is a pin the scheduler/compile/consolidate respect
+        vault.set_owner_tier(node_id, tier, "garden")
         return {"id": node_id, "tier": tier}
 
     # Which project-family tags does a source node belong to? A tag counts if it
@@ -2951,6 +3237,14 @@ def register_garden(app, vault, current_session_fn) -> None:
                           "space, - and _ only; max 24"}, status_code=400)
         return {"handle": saved, "set": True}
 
+    @app.get("/api/workspace-status")
+    @app.get("/api/garden/workspace-status")
+    def garden_workspace_status(request: Request):
+        """Reachable/not reachable for the embedded ADE workspace. Read-only:
+        never starts ADE, never calls its API, never returns the probed body."""
+        from cairn.workspace_host import status
+        return status(workspace_adapter, getattr(app.state, 'garden_origin', 'http://127.0.0.1:7331'))
+
     # ── the page ──────────────────────────────────────────────────────────────
 
     @app.get("/garden", response_class=HTMLResponse)
@@ -2958,7 +3252,8 @@ def register_garden(app, vault, current_session_fn) -> None:
         # no-store: stale cached pages have caused "nothing works" reports —
         # the browser must always fetch the current HTML+JS from the server
         return HTMLResponse(GARDEN_HTML,
-                            headers={"Cache-Control": "no-store, max-age=0"})
+                            headers={"Cache-Control": "no-store, max-age=0", "X-Cairn-App": "garden/1",
+                                     "X-Cairn-Instance": app.state.garden_instance})
 
 
 GARDEN_HTML = r"""<!DOCTYPE html>
@@ -3027,6 +3322,10 @@ GARDEN_HTML = r"""<!DOCTYPE html>
     border-radius: 7px; padding: 5px 12px; cursor: pointer; font-size: 12px;
   }
   .hbtn:hover { color: var(--ink); border-color: var(--muted); }
+  .workspace-plaque { display:inline-flex;align-items:center;padding:0;border:0;background:transparent;cursor:pointer;border-radius:5px; }
+  .workspace-plaque:hover { filter:brightness(1.15); }
+  .workspace-plaque.active { box-shadow:0 2px 0 #7FA8B8; }
+  .workspace-plaque:focus-visible { outline:2px solid #8FBFAF;outline-offset:3px; }
 
   /* ── capture ── */
   /* ── the Plant bar, built from the element sheet (Plant Bar
@@ -3541,7 +3840,7 @@ GARDEN_HTML = r"""<!DOCTYPE html>
   .matbar div { height: 100%; }
   .m-seed { background: #9CC09A; } .m-bud { background: var(--moss); } .m-ever { background: var(--ever); }
   .proj .lastline { margin-top: 10px; font-size: 12.5px; color: var(--muted); font-style: italic; }
-  .emerging-chip { font-size: 10px; color: var(--amber); border: 1px solid var(--amber);
+  .emerging-chip { white-space: nowrap; font-size: 10px; color: var(--amber); border: 1px solid var(--amber);
                    border-radius: 5px; padding: 1px 7px; letter-spacing: 1px; }
   /* ── read-only triage drawers (Gate 2) — caret idiom mirrors .book-older ── */
   .triage-drawer {
@@ -3710,9 +4009,13 @@ GARDEN_HTML = r"""<!DOCTYPE html>
   <span class="spacer"></span>
   <button class="hbtn" id="tour-btn" onclick="tourStart(0)" title="the walkthrough — how to move around">?</button>
   <button class="hbtn" id="key-btn" onclick="toggleKey()" title="what the icons mean"><span class="cicon s16" style="--u:url('/assets/icons/book.png');vertical-align:-3px" aria-hidden="true"></span> KEY</button>
+  <button class="hbtn" id="restart-btn" onclick="restartCairn()">Restart</button>
+  <span id="restart-status" role="status" aria-live="polite"></span>
   <button class="hbtn" id="theme-btn" onclick="toggleTheme()">dusk</button>
   <a href="/" id="tour-brain-link" title="the node space — every memory as a star" style="display:inline-flex;align-items:center">
     <img src="/assets/btn-brain.png" alt="the brain →" style="height:30px;width:auto;display:block"></a>
+  <button id="way-workspace" class="workspace-plaque" title="your AI teammates — Cairn Workspace" onclick="show('workspace')" aria-pressed="false">
+    <img src="/assets/btn-workspace.png" alt="workspace →" style="height:30px;width:auto;display:block"></button>
 </header>
 
 <!-- KEY legend popover — static; opens from the header KEY button -->
@@ -3817,6 +4120,16 @@ window.onunhandledrejection = function(e) {
 };
 const $ = id => document.getElementById(id);
 let view = 'hub';
+// Navigation and newer renders invalidate every older asynchronous view request.
+let viewRevision = 0;
+function viewGuard() {
+  const revision = viewRevision, selected = view;
+  return () => revision === viewRevision && selected === view;
+}
+function beginViewRender() {
+  ++viewRevision;
+  return viewGuard();
+}
 
 function toast(msg) {
   const t = $('toast'); t.textContent = msg; t.classList.add('show');
@@ -4199,8 +4512,11 @@ function legendPlate() {
 }
 
 async function renderHub_() {
+  const renderCurrent = beginViewRender();
   $('main').innerHTML = '<div class="empty">gathering your garden…</div>';
   const d = await fetch('/api/garden/hub').then(r => r.json());
+  if (view !== 'hub') return;
+  if (!renderCurrent()) return;
   if (d.error) { $('main').innerHTML = `<div class="empty">hub unavailable: ${esc(d.error)}</div>`; return; }
   // P2 absorption: the Hub no longer duplicates Desk. "Needs attention"
   // (open items + review banner + fading) and "Open things" (ideas + upcoming)
@@ -4534,8 +4850,10 @@ function libraryShelfBar(active) {
 }
 
 async function renderBook() {
+  const renderCurrent = beginViewRender();
   $('main').innerHTML = '<div class="empty">opening the book…</div>';
   const d = await fetch('/api/garden/book').then(r => r.json());
+  if (!renderCurrent()) return;
   if (d.error) { $('main').innerHTML = `<div class="empty">book unavailable: ${esc(d.error)}</div>`; return; }
   const week = d.this_week || [];
   const projs = d.projects || [];
@@ -4667,8 +4985,10 @@ async function toggleVolSession(e, row, sessionId) {
 }
 
 async function renderIndexPage() {
+  const renderCurrent = beginViewRender();
   $('main').innerHTML = '<div class="empty">turning to the index…</div>';
   const d = await fetch('/api/garden/bookindex').then(r => r.json());
+  if (!renderCurrent()) return;
   if (d.error) { $('main').innerHTML = `<div class="empty">index unavailable: ${esc(d.error)}</div>`; return; }
   const overrides = d.index_overrides || {};   // {full_tag: 'keep'|'move'} — for reset controls
   const aliases = d.index_aliases || {};        // {source_full_tag: canonical} — for unmerge controls
@@ -4826,8 +5146,10 @@ function libFilter(q) {
 // semantic), documents, terms, and the icon Legend as the back-page key.
 // Browsing, not lookup — the future librarian pages live here too.
 async function renderKnowledge() {
+  const renderCurrent = beginViewRender();
   $('main').innerHTML = '<div class="empty">opening the knowledge shelf…</div>';
   const d = await fetch('/api/garden/bookindex').then(r => r.json());
+  if (!renderCurrent()) return;
   if (d.error) { $('main').innerHTML = `<div class="empty">knowledge unavailable: ${esc(d.error)}</div>`; return; }
   const docs = d.docs || [], terms = d.terms || [];
   // Library Topics ordering (owner ask): A-Z by default so a specific topic is
@@ -4880,9 +5202,11 @@ async function renderKnowledge() {
 // A topic view: one named community's meaning-kind members, listed like a tag-
 // membership page (breadcrumb back to the Index's Topics section).
 async function renderTopic(cid) {
+  const renderCurrent = beginViewRender();
   pushView();   // same contract as renderProject: Back restores where you were
   $('main').innerHTML = '<div class="empty">gathering the topic…</div>';
   const d = await fetch('/api/garden/topic/' + encodeURIComponent(cid)).then(r => r.json());
+  if (!renderCurrent()) return;
   if (d.error) { $('main').innerHTML = `<div class="empty">topic unavailable: ${esc(d.error)}</div>`; return; }
   const nodes = d.nodes || [];
   $('main').innerHTML = `
@@ -4961,14 +5285,15 @@ async function _idxPost(url, body) {
     return true;
   } catch (e) { toast('save failed — is the server running?'); return false; }
 }
-async function idxPlace(tag, action) { if (await _idxPost('/api/garden/index/place', { tag, action })) renderIndexPage(); }
-async function idxUnmerge(tag) { if (await _idxPost('/api/garden/index/alias', { tag, remove: true })) renderIndexPage(); }
+async function idxPlace(tag, action) { const current = viewGuard(); if (await _idxPost('/api/garden/index/place', { tag, action }) && current()) renderIndexPage(); }
+async function idxUnmerge(tag) { const current = viewGuard(); if (await _idxPost('/api/garden/index/alias', { tag, remove: true }) && current()) renderIndexPage(); }
 function idxMergeStart(tag, label) { pendingMerge = { tag, label }; renderIndexPage(); }
 function idxMergeCancel() { pendingMerge = null; renderIndexPage(); }
 async function idxMergeInto(tag) {
+  const current = viewGuard();
   if (!pendingMerge || pendingMerge.tag === tag) { pendingMerge = null; renderIndexPage(); return; }
   const ok = await _idxPost('/api/garden/index/alias', { tag: pendingMerge.tag, same_as: tag });
-  if (ok) { pendingMerge = null; renderIndexPage(); }   // on failure keep the pending pick so they can retry
+  if (ok && current()) { pendingMerge = null; renderIndexPage(); }   // on failure keep the pending pick so they can retry
 }
 
 // The wayline: ⌂ lights up at home; the label says where you are. One
@@ -4977,14 +5302,22 @@ function setWayline(v) {
   const here = { hub:'', today:'Today', book:'Library · the Book', index:'Library · the Index',
     knowledge:'Library · Knowledge', fresh:'Fresh ○ — the live tail',
     ideas:'Desk · Ideas', search:'Search', projects:'Projects', desk:'Desk',
-    review:'Desk · Review', hubs:'Topics', flagged:'Desk · Flagged', archive:'Desk · Archive' }[v] || '';
+    review:'Desk · Review', hubs:'Topics', flagged:'Desk · Flagged', archive:'Desk · Archive',
+    workspace:'Workspace' }[v] || '';
   const wh = $('way-home'); if (wh) wh.classList.toggle('active', v === 'hub');
   const wi = $('way-index'); if (wi) wi.classList.toggle('active', v === 'index');
+  const ww = $('way-workspace'); if (ww) {
+    ww.classList.toggle('active', v === 'workspace');
+    ww.setAttribute('aria-pressed', String(v === 'workspace'));
+  }
   const wl = $('way-here'); if (wl) wl.textContent = here;
 }
 
 function show(v) {
+  if (v === 'workspace' && view === 'workspace' && $('workspace-frame')) return;   // already open: never reload it
+  if (v !== view && !_restoring && !leaveWorkspaceOK()) return;   // a restore already owns its confirmation
   if (v !== view) pushView();
+  ++viewRevision;
   view = v;
   setWayline(v);
   ({ hub: renderHub_, book: renderBook, index: renderIndexPage,
@@ -4992,14 +5325,16 @@ function show(v) {
      projects: renderProjects, desk: renderDesk, ideas: renderIdeas,
      today: renderToday, review: renderReview, hubs: renderHubs,
      archive: renderArchive, flagged: renderFlagged, search: renderSearch,
-     syslog: renderSyslog })[v]();
+     syslog: renderSyslog, workspace: renderWorkspace })[v]();
 }
 
 // The set-aside drawer — where archived / snoozed / done items live and come
 // back. Nothing here is deleted; archived & snoozed are still active in the vault
 // (the AI still sees them), they've just left your attention surfaces.
 async function renderArchive() {
+  const renderCurrent = beginViewRender();
   const d = await fetch('/api/garden/archived').then(r => r.json());
+  if (!renderCurrent()) return;
   const row = (n, restoreKind, meta) => `
     <div class="card" data-id="${esc(n.id)}" onclick="toggleCard(event,this)">
       <div class="top">
@@ -5026,18 +5361,21 @@ async function renderArchive() {
 }
 
 async function restore(e, id, kind) {
+  const actionCurrent = viewGuard();
   e.stopPropagation();
   await fetch(`/api/garden/node/${encodeURIComponent(id)}/${kind}`, { method: 'POST' });
   toast('↩ restored to your views');
-  renderArchive();
+  if (actionCurrent()) renderArchive();
 }
 
 // Flagged view — active flagged=1 nodes, newest first (hidden_ids respected
 // server-side). The flag set used to vanish into luck; this is its one home.
 // Mirrors the Archive drawer's structure (its closest sibling).
 async function renderFlagged() {
+  const renderCurrent = beginViewRender();
   $('main').innerHTML = '<div class="empty">gathering flagged memories…</div>';
   const d = await fetch('/api/garden/flagged').then(r => r.json());
+  if (!renderCurrent()) return;
   if (d.error) { $('main').innerHTML = `<div class="empty">flagged view unavailable: ${esc(d.error)}</div>`; return; }
   const nodes = d.nodes || [];
   $('main').innerHTML = `
@@ -5049,7 +5387,9 @@ async function renderFlagged() {
 }
 
 async function renderIdeas() {
+  const renderCurrent = beginViewRender();
   const d = await fetch('/api/garden/ideas').then(r => r.json());
+  if (!renderCurrent()) return;
   const ideaCard = n => `
     <div style="position:relative">
       ${n.findings || n.ripe ? `<div style="font-size:11px;font-weight:700;margin:2px 0 6px 64px;color:${n.ripe ? 'var(--gold)' : 'var(--muted)'}">
@@ -5079,12 +5419,13 @@ async function renderIdeas() {
 }
 
 async function requestResearch(e, id) {
+  const actionCurrent = viewGuard();
   e.stopPropagation();
   await fetch(`/api/garden/node/${encodeURIComponent(id)}/research`, {
     method: 'POST', headers: {'Content-Type':'application/json'}, body: '{}',
   });
   toast('🔍 queued — the next AI session will pick it up');
-  renderIdeas();
+  if (actionCurrent()) renderIdeas();
 }
 
 async function spark() {
@@ -5184,60 +5525,161 @@ const TEND_REASON = {
   'loose thread':   ['var(--idea)',  'question'],
   'from the deep':  ['var(--moss)',  'spark'],
 };
-async function renderDesk() {
-  const d = await fetch('/api/garden/desk').then(r => r.json());
-  const tend = d.tend || [];
-  const cnt = d.counts || {};
-  const doneable = n => `
-    <div style="position:relative">
-      ${n.due ? `<div style="font-size:11px;font-weight:700;margin:2px 0 6px 64px;color:${n.overdue ? 'var(--terra)' : 'var(--muted)'}">
-        ${n.overdue ? icon('overdue','⏰','s16') + ' OVERDUE ' : icon('due','📅','s16') + ' due '}${esc(n.due)}</div>` : ''}
-      ${cardHTML(n, {done:true})}
-    </div>`;
-  // a Tend row: reason badge (why it surfaced) atop the card. reason is one of a
-  // fixed set (server-supplied) — look it up in TEND_REASON; unknown falls back
-  // to muted text. Both esc()'d. Tend cards offer "still true" (grows stability).
-  const tendCard = n => {
-    const rs = (n.reasons || [n.reason]).map(r => {
-      const meta = TEND_REASON[r] || ['var(--muted)', null];
-      return `<span style="color:${meta[0]}">${meta[1] ? icon(meta[1],'','s16') : ''}${esc(r)}</span>`;
-    }).join(' <span style="color:var(--line)">·</span> ');
-    return `<div style="position:relative">
-      <div style="font-size:11px;font-weight:700;letter-spacing:.5px;margin:2px 0 6px 64px">${rs}</div>
-      ${cardHTML(n, {review:true})}
-    </div>`;
-  };
-  $('main').innerHTML = `
-    <div class="breadcrumb" style="display:flex;gap:8px;align-items:center">
-      <button class="backbtn" onclick="goBack()">← Back</button>
-      <span>${icon('todo','✅','s16')} Desk</span>
-      <button class="abtn" onclick="show('ideas')">${icon('idea','💡','s16')} Ideas</button>
-      <button class="abtn" onclick="show('review')">Review</button>
-      <button class="abtn" onclick="show('flagged')">${icon('flag','⚑','s16')} Flagged</button>
-      <button class="abtn" onclick="show('syslog')">⚙ Log</button>
-      <button class="abtn" onclick="show('archive')">${icon('archive','🗄','s16')} Archive</button>
-    </div>
-    <div class="hint">Everything that needs a human, across every project — the one attention home.
-    ${cnt.todo || 0} open · ${cnt.tend || 0} to tend · ${cnt.watch || 0} to watch · ${cnt.inbox || 0} in inbox.
-    Write <b>due:2026-07-01</b> in a capture to date it.</div>
-    ${d.dated.length ? '<div class="section-h">' + icon('due','📅','s16') + ' Overdue &amp; dated</div>' + d.dated.map(doneable).join('') : ''}
-    ${d.open.length  ? '<div class="section-h">Still open</div>' + d.open.map(doneable).join('') : ''}
-    ${tend.length ? '<div class="section-h">' + icon('spark','✦','s16') + ' Tend <span class="hub-sub">what you might be forgetting</span></div>' +
-      '<div class="hint">the review queue, fading memories, loose threads and long-unseen deep cuts — each labelled with why it surfaced. <b>✓ still true</b> tends it.</div>' +
-      tend.map(tendCard).join('') : ''}
-    ${(() => { const w = (d.watch || []).filter(n => showMachine || !n.process); const hid = (d.watch || []).length - w.length;
-      return (w.length ? '<div class="section-h">' + icon('warning','⚠','s16') + ' Watch (warnings &amp; flags)</div>' + w.map(n => cardHTML(n)).join('') : '')
-        + (hid > 0 ? `<div class="hint" style="cursor:pointer" onclick="toggleMachine()">⚙ ${hid} machine warning${hid === 1 ? '' : 's'} — show</div>` : ''); })()}
-    ${d.inbox.length ? '<div class="section-h">' + icon('inbox','📥','s16') + ' Inbox (from your pocket)</div><div class="hint">captured away from the desk — file, flag, or archive</div>' + d.inbox.map(n => cardHTML(n)).join('') : ''}
-    ${!cnt.todo && !cnt.tend && !cnt.watch && !d.inbox.length ? '<div class="empty">Desk is clear. Rare and beautiful.</div>' : ''}`;
+async function ackWaiting(ev, uid) {
+  const actionCurrent = viewGuard();
+  if (ev) ev.stopPropagation();
+  const r = await fetch('/api/garden/waiting/ack', {method: 'POST',
+    headers: {'Content-Type': 'application/json'}, body: JSON.stringify({uid})});
+  if (!r.ok) { alert('Could not record that — the request may have changed. Refresh and check.'); return; }
+  if (actionCurrent()) renderDesk();
 }
+// Each lane settles independently. Detached views cannot overwrite navigation.
+function deskTime(value) {
+  const d = new Date(value), seconds = (Date.now()-d.getTime())/1000;
+  if (!Number.isFinite(seconds)) return 'Update time unavailable';
+  if (seconds >= 0 && seconds < 60) return 'just now';
+  if (seconds >= 60 && seconds < 3600) return Math.floor(seconds/60)+' min ago';
+  if (seconds >= 3600 && seconds < 86400) return Math.floor(seconds/3600)+' h ago';
+  return d.toLocaleString();
+}
+function sharedTool(meta) { return meta && meta.harness==='mcp' && meta.account_locked!==1; }
+function shortIdentifiers(text) {
+  return String(text || '').replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi,id=>id.slice(0,8)+'…');
+}
+function workActor(w) { return sharedTool(w.source_metadata) ? (w.frm || 'Tool writer (unverified)') : (w.account || 'Account unknown'); }
+function deskStatus(w) {
+  if (w.conflict) return 'Updates disagree';
+  if (w.pending && w.next === 'owner') return 'Awaiting your action';
+  if (w.pending && w.next === 'unknown') return 'Unclear who’s next — the last update didn’t say';
+  if (w.pending && w.next === 'agent') return 'Agent follow-up pending';
+  return `Reported (${shortIdentifiers(workActor(w))}): “${String(w.status || 'unspecified').toLowerCase().replace(/_/g,' ')}”`;
+}
+function warningGist(n) {
+  const text=String(n.query || n.preview || n.output_preview || n.gist || 'Warning text unavailable');
+  const field=name=>(text.match(new RegExp('^'+name+':\\s*(.+)$','m')) || [,''])[1].trim();
+  const from=field('FROM'), to=field('TO'), status=field('STATUS');
+  const gist=from && to && status ? `${from} → ${to}: “${status.toLowerCase().replace(/_/g,' ')}” (reported)`
+    : String(n.gist || text).replace(/\s+/g,' ').trim();
+  const short=shortIdentifiers(gist);
+  return short.length>240 ? short.slice(0,237)+'…' : short;
+}
+function workRow(w) {
+  const link = id => `<a href="/garden/relay-note/${encodeURIComponent(id || '')}">See update</a>`;
+  return `<article class="proj" style="min-width:0;overflow-wrap:anywhere">
+    <b>${esc(w.label || 'Work update')}</b><div>${esc(shortIdentifiers(workActor(w)))}${sharedTool(w.source_metadata)?' (reported role)':''}</div><div>${esc(deskStatus(w))}</div>
+    <div class="hub-sub">Agent-reported · ${w.trust==='local'?'recorded here':'unverified source'} · ${esc(deskTime(w.at))}</div>
+    ${w.pending && w.next==='owner' ? '<div>Your next step: action not specified here — see update.</div>' : ''}
+    ${w.stale ? '<div>No update for over 6 h.</div>' : ''}
+    ${w.conflict ? `<div>The update recorded here and an unverified source disagree. ${link(w.source)} · ${link(w.conflict.unverified_source)}</div>` : ''}
+    <details${w.conflict?' open':''}><summary>Details and evidence</summary>
+      <div>Recorded status: ${esc(w.status || 'unspecified')}</div>
+      <div>${sharedTool(w.source_metadata)?'Recorded under shared tool session':'Account'}: ${esc(w.account)} · marker: ${esc(w.marker)}</div>
+      <div>Reported sender: ${esc(w.frm || 'not specified')}</div>
+      <div>Recorded next: ${esc(w.next)} · destination: ${esc(w.destination)}</div>
+      <div>Updated: ${esc(w.at)}</div>
+      <div>Blocker: ${esc(w.blocker || 'none stated')}</div><div>Approval claim: ${esc(w.approval || 'none stated')}</div>
+      ${w.conflict ? `<div>Other claim: ${esc(w.conflict.unverified_status)} (unverified source)</div>` : ''}
+      ${link(w.source)}
+    </details></article>`;
+}
+function waitingMarkup(w) {
+  if (!Array.isArray(w.cards)) throw new Error('Invalid owner requests');
+  const request = (c,r) => `<div class="lastline"><b>${esc(r.step || 'Action not specified')}</b>
+    <div>Where: ${esc(r.where || 'not specified')}</div><div>Why: ${esc(r.unlocks || 'not specified')}</div>
+    <div class="hub-sub">Asked by ${esc(r.requester || 'unidentified source')}${r.provenance==='local'?'':' · unverified source'}</div>
+    ${r.acknowledged ? '<div>You marked this step done; verification pending.</div>' : c.state==='open' ? `<button class="abtn" onclick="ackWaiting(event,'${jesc(r.uid)}')">I did this</button>` : ''}</div>`;
+  const card = c => `<article class="proj" style="overflow-wrap:anywhere">
+    <b>${esc(c.device || 'Requested action')}</b>
+    ${c.conflict ? '<div>Updates disagree — inspect both instructions.</div>' : ''}
+    ${(c.current || []).map(r=>request(c,r)).join('')}
+    ${c.state==='owner_reported'?'<div>You marked this done; verification pending.</div>':''}
+    <details><summary>Details and evidence</summary><div>Request key: ${esc(c.key)}</div>
+    ${c.closed_by ? `<div>${c.state==='verified'?'Verified':'Withdrawn'} by ${esc(c.closed_by.by)}: ${esc(c.closed_by.evidence)}</div>` : ''}
+    ${(c.unverified_claims || []).length ? `<div>${c.unverified_claims.length} unverified completion claims; not counted as completion.</div>` : ''}
+    <a href="/garden/waiting">Open request evidence</a></details></article>`;
+  const open = w.cards.filter(c=>c.state==='open');
+  const reported = w.cards.filter(c=>c.state==='owner_reported');
+  const closed = w.cards.filter(c=>c.state==='verified'||c.state==='withdrawn');
+  return open.map(card).join('') + (reported.length ? `<details><summary>Marked done by you; verification pending (${reported.length})</summary>${reported.map(card).join('')}</details>` : '')
+    + (closed.length ? `<details><summary>Recently closed</summary>${closed.slice(-5).map(card).join('')}</details>` : '');
+}
+async function renderDesk() {
+  ++viewRevision;
+  $('main').innerHTML = `<div id="desk-view" style="overflow-wrap:anywhere;min-width:0">
+    <div class="breadcrumb"><button class="backbtn" onclick="goBack()">← Back</button> Desk</div>
+    <h2>Needs you</h2><div data-lane="summary" role="status">Checking what needs you…</div>
+    <div data-lane="waiting"></div><div data-lane="owner-work"></div><div data-lane="dated"></div>
+    <h2>Work progress</h2><div data-lane="work" role="status">Checking reported work…</div>
+    <details><summary>Background and agent details</summary><div data-lane="runtime">Checking runtime observations…</div></details>
+    <div data-lane="background" role="status">Loading older notes and memory review…</div></div>`;
+  const view = $('desk-view');
+  const lane = name => view.querySelector('[data-lane="'+name+'"]');
+  const state = {waiting:null, work:null, desk:null};
+  function summary() {
+    if (!view.isConnected) return;
+    const values = Object.values(state);
+    if (values.some(v=>v && v.error)) {
+      lane('summary').innerHTML = 'Couldn’t load what needs you — <button class="abtn" onclick="renderDesk()">retry</button>';
+    } else if (state.waiting && state.work && !state.desk) {
+      const count=state.waiting.cards.filter(c=>c.state==='open'||c.state==='owner_reported').length
+        + state.work.works.filter(w=>w.pending && w.next==='owner').length;
+      lane('summary').textContent=(count ? count+' items need you so far' : 'Nothing needs you so far')+' · still checking dated items…';
+    } else if (values.some(v=>v===null)) lane('summary').textContent='Checking what needs you…';
+    else {
+      const count = state.waiting.cards.filter(c=>c.state==='open'||c.state==='owner_reported').length
+        + state.work.works.filter(w=>w.pending && w.next==='owner').length + state.desk.dated.length;
+      lane('summary').textContent=count ? 'Review the actions below. Marking a step done does not authorize execution.'
+        : 'No owner actions in the loaded sections.';
+    }
+  }
+  async function load(name,url,render) {
+    try {
+      const data = await checkedJSON(url);
+      if (!view.isConnected) return;
+      render(data); state[name]=data;
+    } catch(e) {
+      if (!view.isConnected) return;
+      state[name]={error:true};
+      const target=name==='desk'?'background':name;
+      lane(target).innerHTML='Couldn’t load this section — <button class="abtn" onclick="renderDesk()">retry</button>';
+    }
+    summary();
+  }
+  // Deliberately no Promise.all rendering barrier.
+  load('waiting','/api/garden/waiting',w=>{lane('waiting').innerHTML=waitingMarkup(w);});
+  load('work','/api/garden/work-status',ws=>{
+    if (!Array.isArray(ws.works) || (ws.sections && ws.sections.works!=='ok')) throw new Error('Incomplete status');
+    if (ws.sections && ws.sections.owner_cards!=='ok') ws.error='Owner coverage unavailable';
+    ws.works=[...ws.works].sort((a,b)=>(Date.parse(b.at)||0)-(Date.parse(a.at)||0));
+    lane('owner-work').innerHTML=ws.works.filter(w=>w.pending && w.next==='owner').map(workRow).join('');
+    lane('work').innerHTML=ws.works.filter(w=>!(w.pending && w.next==='owner')).map(workRow).join('') || '<div>No reported work rows.</div>';
+    const rc=(ws.runtime || {}).claude || {}, su=ws.unkeyed || {};
+    lane('runtime').innerHTML=`<div>Claude runtime: ${rc.state==='observed'?esc(String(rc.sessions))+' sessions · '+esc(Object.entries(rc.statuses || {}).map(([k,v])=>v+' '+k).join(', ')):'unknown'}. Codex: unknown. Specs: unknown.</div>
+      <div>Runtime observations do not establish work progress or completion. Unknown means this view has no verified runtime observation.</div>
+      <details><summary>Relay history and coverage</summary><div>${esc(String(su.threads ?? 'unavailable'))} threads · ${esc(String(su.unconfirmed_returns ?? 'unavailable'))} unconfirmed returns. An unconfirmed return is not proof that work failed.</div>
+      <a href="/garden/work-status?filter=all&page=1">Complete list</a> · <a href="/garden/work-status?filter=unconfirmed&page=1">Unconfirmed</a> · <a href="/garden/work-status?filter=conflict&page=1">Conflicts</a></details>`;
+  });
+  load('desk','/api/garden/desk',d=>{
+    if (!Array.isArray(d.dated) || !Array.isArray(d.open)) throw new Error('Invalid Desk data');
+    lane('dated').innerHTML=(d.dated.length?'<h3>Dated items</h3>'+d.dated.map(n=>`<div>Due ${esc(n.due)}${n.overdue?' · overdue':''}${cardHTML(n,{done:true})}</div>`).join(''):'')
+      + (d.dated_truncated ? '<div class="hint">More dated items may exist. <a href="/garden">Browse the Garden</a></div>' : '');
+    lane('background').innerHTML=`<details><summary>Older open notes (${d.open.length})</summary>${d.open.map(n=>cardHTML(n,{done:true})).join('')}</details>
+      <details><summary>Still true? (${(d.tend || []).length}) — memories to confirm, not tasks</summary>${(d.tend || []).map(n=>cardHTML(n,{review:true})).join('')}</details>
+      ${(d.watch || []).length ? '<h3>Warnings to inspect</h3>'+d.watch.map(n=>`<div class="proj"><div>${esc(warningGist(n))}</div><details><summary>Warning text and evidence</summary>${cardHTML(n)}</details></div>`).join('') : ''}
+      ${(d.inbox || []).length ? '<h3>Inbox</h3>'+d.inbox.map(n=>cardHTML(n)).join('') : ''}
+      <div><button class="abtn" onclick="show('ideas')">Ideas</button><button class="abtn" onclick="show('review')">Review</button><button class="abtn" onclick="show('flagged')">Flagged</button><button class="abtn" onclick="show('syslog')">Agent log</button><button class="abtn" onclick="show('archive')">Archive</button></div>`;
+  });
+}
+
 
 // The self-correction log — one quiet place for what the system did on its
 // own: audit reports, topics gated as import blobs, flagged memories.
 // A log to browse and fix, not an alarm (owner's correction of the first cut).
 async function renderSyslog() {
+  const renderCurrent = beginViewRender();
   $('main').innerHTML = '<div class="empty">reading the log…</div>';
   const d = await fetch('/api/garden/syslog').then(r => r.json()).catch(() => ({}));
+  if (!renderCurrent()) return;
   const audits = d.audits || [], gated = d.gated_topics || [], flagged = d.flagged || [];
   $('main').innerHTML = `
     <div class="breadcrumb" style="display:flex;gap:8px;align-items:center">
@@ -5304,12 +5746,16 @@ async function markDone(e, id) {
 }
 
 async function renderProjects() {
+  const renderCurrent = beginViewRender();
   const d = await fetch('/api/garden/projects').then(r => r.json());
+  if (!renderCurrent()) return;
   // Gate 2: the read-only classifier verdicts. Additive — if an older server sends no
   // triage key, every drawer below simply renders empty and the tab still works.
   const tri = d.triage || {};
   const sec = tri.sections || {};
   const scount = tri.section_counts || {};
+  const reviewQueue = d.project_review || {cards: [], pending: 0};
+  const reviewNotice = reviewQueue.pending ? `<div class="proj" style="border-style:dashed"><div class="name">${reviewQueue.pending} topics ready for review</div><div class="desc">Unassigned evidence review. No agent is currently assigned by this queue. These are topics to assess, not owner approvals or declared projects.</div>${(reviewQueue.cards || []).map(c => `<div class="lastline">${esc(c.provisional_name)} · ${c.n} source notes · ${esc(c.status.replaceAll('_',' '))} · latest evidence ${esc(c.latest_source.slice(0,10))}${c.reviewed_at ? ' · reviewed ' + esc(c.reviewed_at.slice(0,10)) : ''}</div>`).join('')}</div>` : '';
   // owner's ordering: most-recently-worked first (the server's order),
   // flippable to A–Z; the choice persists like the theme does.
   if (projSort === 'az')
@@ -5320,8 +5766,19 @@ async function renderProjects() {
   const emerging = (d.projects || []).filter(p => p.emerging);
   // the registry ledger (Lane B): agent-proposed projects awaiting the
   // owner's verdict, worked at his own pace — bless regroups, pass keeps.
-  let reg = { rows: [] };
-  try { reg = await fetch('/api/garden/registry').then(r => r.json()); } catch (e) {}
+  let reg = { rows: [] }, registryError = '';
+  try {
+    const response = await fetch('/api/garden/registry');
+  if (!renderCurrent()) return;
+    if (!response.ok) throw new Error('registry unavailable');
+    reg = await response.json();
+  if (!renderCurrent()) return;
+    if (!Array.isArray(reg.rows)) throw new Error('registry response invalid');
+  } catch (e) { reg = {rows: []}; registryError = 'Project proposals could not load. Refresh to try again; no project state was changed.'; }
+  if (!renderCurrent()) return;
+  const identityKey = value => String(value || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+  const registeredFamilies = new Set((reg.rows || []).flatMap(r => [r.slug, r.registry_review?.family, ...(r.aliases || [])]).filter(Boolean).map(identityKey));
+  const isRegistered = t => [t.tag, t.display_tag, ...(t.members || [])].some(x => x && registeredFamilies.has(identityKey(x)));
   // §3D lane membership — every registry row lands in exactly ONE place:
   //  · Proposed: undecided rows only — a FILED row has a parent and drops out.
   //  · passed/archived list: excludes absorbed rows (they live in Filed history).
@@ -5339,13 +5796,24 @@ async function renderProjects() {
   const propHTML = proposed.map(r => `
     <div class="proj" style="border-style:dashed">
       <div class="name">${esc(r.name)} <span class="emerging-chip">PROPOSED</span>
-        <span class="who" style="margin-left:auto">${r.evidence} notes${r.span ? ' · ' + esc(r.span) : ''}</span></div>
-      ${r.why ? `<div class="desc">${esc(r.why)}</div>` : ''}
+        <span class="who" style="margin-left:auto">${r.evidence} ${r.review ? 'reviewed sources' : 'reported sources'}${r.span ? ' · ' + esc(r.span) : ''}</span></div>
+      ${r.display_description ? `<div class="desc">${esc(r.display_description)}</div>` : ''}
+      <details class="proposal-details"><summary>Details and evidence</summary>
+      ${r.review_reason ? `<div class="lastline">${r.review ? 'Current review reason' : 'Saved proposal reason'}: ${esc(r.review_reason)}</div>` : ''}
+      ${r.why && r.why !== r.review_reason ? `<details><summary>Earlier saved summary</summary><div class="lastline">${esc(r.why)}</div>${r.legacy_summary_truncated ? '<div class="lastline">This saved summary may be truncated at its 300-character limit. Missing text has not been reconstructed.</div>' : ''}</details>` : (r.legacy_summary_truncated ? '<div class="lastline">This saved summary may be truncated at its 300-character limit. Missing text has not been reconstructed.</div>' : '')}
+      <div class="lastline">${r.matching_records ?? 0} matching records · ${r.other_matching_records ?? 0} outside the review. Matching is not confirmed membership.</div>
+      <button class="abtn" onclick="renderProject('${jesc(r.slug)}')">open matching records</button>
       ${r.code ? `<div class="lastline">code: ${esc(r.code)}</div>` : ''}
+      ${r.review ? `<div class="lastline">Reviewed sources · ${r.review.summary.sessions} sessions · ${r.review.summary.days} ${r.review.summary.days===1?'day':'days'} · ${esc((r.review.summary.accounts || []).join(', '))}</div><button class="abtn" onclick="openProjectReview(event,'${jesc(r.review.node_id)}')">review evidence and exclusions</button>` : ''}
+      ${['unavailable','mismatch','malformed'].includes(r.review_status) ? `<div class="lastline">The linked review ${r.review_status === 'mismatch' ? 'belongs to a different topic' : r.review_status === 'unavailable' ? 'is no longer available' : 'record is incomplete'}; reviewed counts are not shown.</div>` : ''}
+      </details>
       <div class="proj-actions">
         <button class="abtn" style="border-color:var(--moss);color:var(--moss);font-weight:600"
           onclick="registryAct(event,'${jesc(r.slug)}','bless')">✓ make it a project</button>
         <button class="abtn" onclick="registryAct(event,'${jesc(r.slug)}','pass')">– not a project</button>
+        <details><summary class="abtn">rename</summary><form onsubmit="registryRename(event,'${jesc(r.slug)}')" style="display:flex;gap:8px;margin-top:6px">
+          <input name="proposalName" class="promote-in" aria-label="Name for ${esc(r.name)}" value="${esc(r.name)}" required maxlength="80">
+          <button class="abtn" type="submit">save name</button></form></details>
       </div>
       <div style="display:flex;gap:8px;align-items:center;margin-top:8px">
         <select id="pfu-${esc(r.slug)}" class="promote-in" style="font-size:12.5px;padding:4px 8px;width:auto;max-width:240px;flex:0 1 240px"
@@ -5368,7 +5836,7 @@ async function renderProjects() {
       </select>
     </div>
     <div class="hint">Your work, organized the way you think about it. The same lens scopes the AI's recall — a project is a sub-context.
-    <b>Emerging</b> topics have real mass but aren't declared yet — <b>promote</b> one to make it a project (uniting its spelling variants).</div>
+    Proposed projects await your decision. Topic discovery and unassigned evidence review are in Triage below.</div>
     <div style="display:flex;gap:8px;margin:12px 0;align-items:center">
       <input class="promote-in" id="gather-q" style="flex:1"
         placeholder="Find an old project… (backfilled work hides in machine tags — try the project's name)"
@@ -5499,7 +5967,9 @@ async function renderProjects() {
       })();
       // Never silently drop a verdict: anything the five sections do not claim says so.
       const odd = (tri.unsectioned || []).length ? `<div class="triage-warn" id="triage-unsectioned">⚠ ${tri.unsectioned.length} card${tri.unsectioned.length === 1 ? '' : 's'} matched no section (${esc((tri.unsectioned || []).map(t => t.gate).join(', '))}) — surfaced, never dropped.</div>` : '';
-      const emCards = (sec.emerging || []).map(t => {
+      const candidateTopics = (sec.emerging || []).filter(t => !isRegistered(t));
+      const linkedTopics = (sec.emerging || []).filter(isRegistered);
+      const emCards = candidateTopics.map(t => {
         // Locate the legacy display card through ANY cluster member, not just the exact
         // headline: prefer the server-resolved display_tag (a still-visible member), then
         // the headline, then any member. A dismissed headline must not blank the card.
@@ -5507,9 +5977,9 @@ async function renderProjects() {
                || emerging.find(x => (t.members || []).includes(x.tag));
         return p ? pcard(p, t) : '';
       }).join('');
-      const hE = (sec.emerging || []).length ? `<div class="proj-sec" id="sec-emerging" style="margin-top:6px">Projects ${sub(scount.emerging + (scount.emerging === 1 ? ' candidate' : ' candidates') + ' with positive evidence — promote to declare')}</div>` : '';
+      const hE = candidateTopics.length ? `<div class="proj-sec" id="sec-emerging" style="margin-top:6px">Projects ${sub(candidateTopics.length + (candidateTopics.length === 1 ? ' candidate' : ' candidates') + ' with positive evidence — promote to declare')}</div>` : '';
       const hT = `<div class="proj-sec" id="sec-triage">Triage ${sub((tri.visible_cards || 0) + ' shown · read-only — what the evidence decided, and what it could not')}</div>`;
-      const triageBody = hT + odd + likelyDrawer
+      const triageBody = hT + reviewNotice + (linkedTopics.length ? `<details class="triage-drawer"><summary>${linkedTopics.length} topics linked to existing project records</summary>${linkedTopics.map(trow).join('')}</details>` : '') + odd + likelyDrawer
         + drawer('skills', 'Skills &amp; Frameworks', 'global skills and project-specific how-tos')
         + drawer('filtered', 'filtered topics', 'identity, process and machinery — not projects')
         + drawer('review', 'needs semantic review', 'undecidable without meaning — excluded from the Emerging count');
@@ -5518,13 +5988,13 @@ async function renderProjects() {
       // collapses the whole Emerging block behind an honest summary; opening it reveals the
       // five groups (the candidate card + the four triage drawers). Approved/Proposed stay
       // ABOVE, Archived/Passed stay BELOW, and no third nesting level is introduced.
-      const candN = scount.emerging || 0;
+      const candN = candidateTopics.length;
       const sortedN = Math.max(0, (tri.visible_cards || 0) - candN);
-      const emergingShell = (candN || sortedN) ? `<details class="proj-drawer" id="emerging-shell">`
-        + `<summary class="proj-sec">Emerging <span class="hub-sub" style="text-transform:none;letter-spacing:0;font-weight:400">— ${candN} project candidate${candN === 1 ? '' : 's'} · ${sortedN} other topic${sortedN === 1 ? '' : 's'} grouped</span></summary>`
+      const emergingShell = (candN || sortedN || reviewQueue.pending) ? `<details class="proj-drawer" id="emerging-shell">`
+        + `<summary class="proj-sec">Triage <span class="hub-sub" style="text-transform:none;letter-spacing:0;font-weight:400">— ${candN} project candidate${candN === 1 ? '' : 's'} · ${sortedN} other topic${sortedN === 1 ? '' : 's'} grouped · ${reviewQueue.pending || 0} unassigned review${reviewQueue.pending === 1 ? '' : 's'}</span></summary>`
         + `<div style="padding:4px 0 2px">${hE + emCards + triageBody}</div>`
         + `</details>` : '';
-      return hA + approved.map(p => pcard(p)).join('') + prop + emergingShell + empty;
+      return hA + approved.map(p => pcard(p)).join('') + prop + (registryError ? `<div role="alert" class="triage-warn">${esc(registryError)}</div>` : '') + emergingShell + empty;
     })()}
     ${absorbed.length ? `<details style="margin:4px 0 10px">
       <summary class="hub-sub" style="cursor:pointer">▸ ${absorbed.length} filed into Skills & Frameworks — audit history</summary>
@@ -5582,6 +6052,7 @@ function _restoreKeep(k) {
 // nothing is edited, nothing deleted. Bless also declares the project so
 // its scattered strata regroup ("when i approve it regroups as a project").
 async function registryAct(e, slug, action) {
+  const actionCurrent = viewGuard();
   if (e) e.stopPropagation();
   const r = await fetch('/api/garden/registry/act', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -5592,13 +6063,42 @@ async function registryAct(e, slug, action) {
   else toast(action === 'bless' ? `✓ '${slug}' is a project — its memories regroup now`
              : action === 'pass' ? `'${slug}' set aside — kept, revivable`
              : `'${slug}' revived`);
-  renderProjects();
+  if (actionCurrent()) renderProjects();
+}
+
+async function registryRename(e, slug) {
+  const actionCurrent = viewGuard();
+  e.preventDefault(); e.stopPropagation();
+  const name = e.target.elements.proposalName.value;
+  if (!name.trim()) return;
+  const r = await fetch('/api/garden/registry/act', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({slug, action:'rename', name:name.trim()})}).then(r=>r.json()).catch(()=>({error:'network — is the server up?'}));
+  if (r.error) { toast('registry: ' + r.error); return; }
+  if (actionCurrent()) renderProjects();
+}
+
+async function openProjectReview(e, id) {
+  if (e) e.stopPropagation();
+  try {
+    const d = await fetch('/api/garden/node/' + encodeURIComponent(id)).then(r=>r.json());
+    const review = JSON.parse(d.node.preview);
+    if (review.schema !== 'cairn-project-review/1' || !Array.isArray(review.evidence)) throw new Error('review unavailable');
+    pushView();
+    const labels = {member:'Supporting evidence', history:'Design history', open_item:'Unfinished work', reference:'Related context', excluded:'Excluded sources'};
+    $('main').innerHTML = `<div class="breadcrumb"><button class="backbtn" onclick="goBack()">← Back</button><span>${esc(review.provisional_name)} — reviewed evidence</span></div>
+      <p>${esc(review.reason)}</p><p class="hint">Agent review by ${esc(review.reviewer)}. This proposal still needs your decision.</p>
+      ${Object.entries(labels).map(([role,label])=>{
+        const entries=review.evidence.filter(x=>x.disposition===role);
+        return entries.length ? `<h3>${label}</h3>${entries.map(x=>`<div class="proj"><p>${esc(x.reason)}</p><div class="lastline">${esc(x.timestamp.slice(0,10))} · ${esc(x.account || 'unassigned')} · ${esc(x.model || x.speaker)}</div><button class="abtn" onclick="openNode(event,'${jesc(x.id)}')">read source ${esc(x.id)}</button></div>`).join('')}` : '';
+      }).join('')}`;
+    window.scrollTo(0,0);
+  } catch (err) { toast('could not open project review'); }
 }
 
 // 'Not a project': hide an emerging card. No vault write — just a local display
 // preference (~/.cairn/dismissed.json) the projects view filters against. The
 // card can return if new work lands on that family. Undo lives in the toast.
 async function dismissProject(e, tag, name) {
+  const actionCurrent = viewGuard();
   if (e) e.stopPropagation();
   const r = await fetch('/api/garden/dismiss-project', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -5610,13 +6110,14 @@ async function dismissProject(e, tag, name) {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ key: r.key })
     }).catch(() => {});
-    renderProjects();
+    if (actionCurrent()) renderProjects();
   });
-  renderProjects();
+  if (actionCurrent()) renderProjects();
 }
 
 // Restore a dismissed family from the "hidden" list — the inverse of above.
 async function undismissProject(e, key) {
+  const actionCurrent = viewGuard();
   if (e) e.stopPropagation();
   const r = await fetch('/api/garden/undismiss-project', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -5624,7 +6125,7 @@ async function undismissProject(e, key) {
   }).then(r => r.json()).catch(() => ({ error: 'network — is the server up?' }));
   if (r.error) { toast('restore failed: ' + r.error); return; }
   toast('restored — back in emerging');
-  renderProjects();
+  if (actionCurrent()) renderProjects();
 }
 
 // G2: file an emerging family under an existing project — one alias write via
@@ -5646,6 +6147,7 @@ function fileUnderPick(e, tag) {
 }
 
 async function fileUnderGo(e, tag, confirmMove) {
+  const actionCurrent = viewGuard();
   if (e) e.stopPropagation();
   const sel = document.getElementById('fu-' + tag);
   const go  = document.getElementById('fu-go-' + tag);
@@ -5675,7 +6177,7 @@ async function fileUnderGo(e, tag, confirmMove) {
     return;
   }
   toast(`✓ '${tag}' filed under '${r.project}' — its memories now count there`);
-  renderProjects();
+  if (actionCurrent()) renderProjects();
 }
 
 // Proposed-lane file-under (TARGET chooses the operation, server-side): the
@@ -5697,6 +6199,7 @@ function propFilePick(e, slug) {
 }
 
 async function propFileGo(e, slug, confirmMove) {
+  const actionCurrent = viewGuard();
   if (e) e.stopPropagation();
   const sel = document.getElementById('pfu-' + slug);
   const go  = document.getElementById('pfu-go-' + slug);
@@ -5731,7 +6234,7 @@ async function propFileGo(e, slug, confirmMove) {
   toast(r.filing_mode === 'absorb'
     ? `✓ '${slug}' absorbed into Skills & Frameworks — audit-logged`
     : `✓ '${slug}' nested under '${r.project}' — now a separable child`);
-  renderProjects();
+  if (actionCurrent()) renderProjects();
 }
 
 // Deep-gather (plan P3.5): the discovery half of promote. Backfilled projects
@@ -5754,6 +6257,10 @@ async function doGather() {
   try {
     d = await fetch('/api/garden/gather?q=' + encodeURIComponent(q)).then(r => r.json());
   } catch (e) { out.innerHTML = '<div class="empty">gather failed</div>'; return; }
+  if ((d.project_matches || []).length) {
+    out.innerHTML = d.project_matches.map(p => `<div class="proj"><div class="name">${esc(p.name)} <span class="emerging-chip">${esc(p.status.toUpperCase())}</span></div><div class="desc">${esc(p.description)}</div><div class="lastline">Existing project identity. Search names do not add matching notes to it.</div><button class="abtn" onclick="renderProject('${jesc(p.slug)}')">open matching records</button><button class="abtn" onclick="renderProjects()">back to project decisions</button></div>`).join('');
+    return;
+  }
   if (!d.candidates || !d.candidates.length) {
     out.innerHTML = `<div class="empty">nothing found for “${esc(q)}” — try another spelling</div>`;
     return;
@@ -5782,6 +6289,7 @@ async function doGather() {
 }
 
 async function declareGathered(slug) {
+  const actionCurrent = viewGuard();
   const name  = (document.getElementById('ga-name').value || slug).trim();
   const blurb = (document.getElementById('ga-blurb').value || '').trim();
   const aliases = [...document.querySelectorAll('#gather-out input[data-alias]:checked')]
@@ -5792,7 +6300,7 @@ async function declareGathered(slug) {
   const j = await res.json().catch(() => ({}));
   if (!res.ok) { toast(j.error || 'declare failed'); return; }
   toast('project declared — ' + name);
-  renderProjects();
+  if (actionCurrent()) renderProjects();
 }
 
 // Promote flow: reveal an inline form on an emerging card. The alias picker is
@@ -5827,6 +6335,7 @@ function openPromote(e, tag, aliases) {
 }
 
 async function submitPromote(e, tag) {
+  const actionCurrent = viewGuard();
   e.stopPropagation();
   const box = document.getElementById('promote-' + tag);
   const name = (document.getElementById('pm-name-' + tag).value || tag).trim();
@@ -5845,12 +6354,14 @@ async function submitPromote(e, tag) {
   }).then(r => r.json());
   if (r.error) { toast('promote failed: ' + r.error); return; }
   toast(`✓ '${r.name}' is now a project${r.aliases && r.aliases.length ? ' (+' + r.aliases.length + ' aliases)' : ''}`);
-  renderProjects();
+  if (actionCurrent()) renderProjects();
 }
 
 async function renderProject(tag) {
+  const renderCurrent = beginViewRender();
   pushView();
   const d = await fetch('/api/garden/project/' + encodeURIComponent(tag)).then(r => r.json());
+  if (!renderCurrent()) return;
   // the REGISTER applies here too: a machine work-note that mentions this
   // project (and got tagged with it) shouldn't read as the project's own life.
   let projHidden = 0;
@@ -5906,6 +6417,7 @@ async function renderProject(tag) {
 // only the project LABEL is removed (family returns to emerging), and the
 // registry ledger appends the demotion so history keeps it.
 async function demoteProject(e, tag, name) {
+  const actionCurrent = viewGuard();
   if (e) e.stopPropagation();
   if (!confirm(`Remove "${name}" from your projects?\n\nNo memories are deleted — everything stays in the vault; the grouping just returns to 'emerging'. The registry keeps a record and you can promote it again anytime.`)) return;
   const r = await fetch('/api/garden/demote-project', {
@@ -5914,7 +6426,7 @@ async function demoteProject(e, tag, name) {
   }).then(r => r.json()).catch(() => ({ error: 'network — is the server up?' }));
   if (r.error) { toast('demote failed: ' + r.error); return; }
   toast(`'${r.name}' demoted — memories untouched, revivable anytime`);
-  show('projects');
+  if (actionCurrent()) show('projects');
 }
 
 // ── FRESH — the live tail, cleaner (owner ask: "where's the most recent
@@ -5932,8 +6444,10 @@ function freshRowsHTML(rows) {
       </div>`).join('');
 }
 async function renderFresh() {
+  const renderCurrent = beginViewRender();
   $('main').innerHTML = '<div class="empty">reading the live tail…</div>';
   const d = await fetch('/api/garden/justlanded').then(r => r.json());
+  if (!renderCurrent()) return;
   const rows = (d.nodes || []);
   freshOldest = rows.length ? rows[rows.length - 1].ts : '';
   $('main').innerHTML = `
@@ -5946,8 +6460,10 @@ async function renderFresh() {
     ${rows.length >= 10 ? `<div class="hint" id="fresh-older" style="cursor:pointer" onclick="freshOlder()">▾ go back further</div>` : ''}`;
 }
 async function freshOlder() {
+  const actionCurrent = viewGuard();
   if (!freshOldest) return;
   const d = await fetch('/api/garden/justlanded?before=' + encodeURIComponent(freshOldest)).then(r => r.json());
+  if (!actionCurrent()) return;
   const rows = (d.nodes || []);
   if (!rows.length) { const b = $('fresh-older'); if (b) b.textContent = '— the tail ends here —'; return; }
   freshOldest = rows[rows.length - 1].ts;
@@ -5955,136 +6471,144 @@ async function freshOlder() {
   if (rows.length < 30) { const b = $('fresh-older'); if (b) b.textContent = '— the tail ends here —'; }
 }
 
-// ── Today = the Stream, grouped by SESSION, with a conversation reader (C3) ──
-// DECLARED-FIRST consts (JS decl-order rule): renderToday reads these at call.
-const TODAY_MEANING = new Set(['decision','warning','insight','idea','open_item',
-  'procedure','resolved','hypothesis','question','blocker','artifact']);
-// machine/plumbing tags never make a good session label — mirror the server's
-// _is_machine_tag prefixes + a few bare plumbing literals.
-const TODAY_TAG_SKIP_PREFIX = ['kw:','entity:','prov:','by:','stance:','account:',
-  'turn:','member:','due:','room:','from:','media:','file:','mtime:','made:'];
-const TODAY_TAG_SKIP = new Set(['garden','human-capture','inbox','annotation',
-  'chat','conversation','user','agent','backfill','consolidated','quiet',
-  'memory','desk-done','research-queue','promoted','chat-pin','prov:own',
-  // distill/import plumbing literals (mirror the server's _NOT_PROJECTS) so a
-  // session never labels itself with a machine stratum like 'claim'/'import'.
-  'claim','import','mcp','codex','claude','human','distilled','test','codex-test']);
-function todayTagOk(t) {
-  if (typeof t !== 'string' || !t) return false;
-  if (TODAY_TAG_SKIP.has(t)) return false;
-  return !TODAY_TAG_SKIP_PREFIX.some(p => t.startsWith(p));
+// Daily conversation view. All reader pages retain the selected absolute date.
+let todayBrain = false;
+let todayDaysAgo = 0;
+let todayRequest = 0;
+function localDateLabel(day) {
+  return new Date(day + 'T12:00:00').toLocaleDateString(undefined,
+    {weekday:'long', year:'numeric', month:'short', day:'numeric'});
 }
-// A humanized session header: dominant topic tag (if any) · start–end time ·
-// distinct-model chips · node count. NEVER the raw session id as the label —
-// fall back to "session" + the time range (plan C3).
-function sessionLabel(nodes) {
-  const tagCount = {};
-  nodes.forEach(n => (n.tags || []).forEach(t => {
-    if (todayTagOk(t)) tagCount[t] = (tagCount[t] || 0) + 1; }));
-  const top = Object.keys(tagCount).sort((a, b) => tagCount[b] - tagCount[a])[0];
-  const times = nodes.map(n => n.timestamp).filter(Boolean).sort();
-  const t0 = times[0], t1 = times[times.length - 1];
-  const range = t0 ? (when(t0) + (t1 && t1 !== t0 ? ' – ' + when(t1) : '')) : '';
-  return { title: top || 'session', range,
-           models: [...new Set(nodes.map(n => n.model).filter(m => m && m !== 'unknown'))] };
+function readerTime(ts) {
+  const d = new Date(ts);
+  return Number.isNaN(d.getTime()) ? 'Time unavailable' : d.toLocaleString();
 }
-
-let todayFilter = 'all';
-let todayBrain = false;   // model-telemetry ledger strip — hidden by default
-let todayDaysAgo = 0;      // travel-back: 0 = today, 1 = yesterday, …
-
+function dailySpan(times, day) {
+  if (!times.length) return '';
+  const localDay=d=>`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+  const endpoints=[times[0],times[times.length-1]];
+  const dates=endpoints.map(t=>new Date(t));
+  const compact=dates.every(d=>!Number.isNaN(d.getTime()) && localDay(d)===day);
+  return endpoints.map((t,i)=>`<time title="${esc(t)}">${esc(compact ? dates[i].toLocaleTimeString(undefined,{hour:'numeric',minute:'2-digit'}) : readerTime(t))}</time>`).join(' – ');
+}
+function toolNotesLabel(session, meta) {
+  if (meta.harness!=='mcp') return null;
+  let label, day;
+  const local=String(session).match(/^mcp-(local-agent-mode-cairn|codex-mcp-client)-(\d{4}-\d{2}-\d{2})$/);
+  if (local) { label=local[1]==='local-agent-mode-cairn'?'Claude agent-mode tool notes':'Codex tool notes'; day=local[2]; }
+  else if (String(session).startsWith('mcp-cairn-cloud-bridge-')) label='Cloud bridge notes (caller unverified)';
+  else label='Tool notes (client unknown)';
+  return label+(day?' · session named for '+localDateLabel(day)+' (UTC)':'');
+}
+async function checkedJSON(url) {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error('Request failed');
+  const d = await r.json();
+  if (d.error) throw new Error('Data unavailable');
+  return d;
+}
 async function renderToday() {
-  const d = await fetch('/api/garden/today' + (todayDaysAgo ? '?days_ago=' + todayDaysAgo : '')).then(r => r.json());
-  const meaning = d.nodes.filter(n => n.kind !== 'tool_call');
-  const dayLabel = todayDaysAgo === 0 ? 'Today'
-    : todayDaysAgo === 1 ? 'Yesterday' : (d.day || todayDaysAgo + ' days ago');
-
-  // ONE JOB: Today answers "what happened since I
-  // left" — the session-grouped stream IS the content. The just-landed strip
-  // lived here too and duplicated the stream's newest rows; the Hub's
-  // "since your last visit" already covers arrivals. Cut.
-  // group by session, preserve first-seen order (nodes arrive ASC by time)
-  const order = [], bySession = {};
-  meaning.forEach(n => {
-    const s = n.session || 'unknown';
-    if (!bySession[s]) { bySession[s] = []; order.push(s); }
-    bySession[s].push(n);
-  });
-
-  // ledger strip — now behind a "brain" toggle, hidden by default. Fetched only
-  // when the toggle is on (fire-and-forget, never blocks render).
-  let ledgerStrip = '';
-  if (todayBrain) {
-    try {
-      const ld = await fetch('/api/garden/ledger').then(r => r.json());
-      if (ld && ld.total_shown >= 0) {
-        const parts = (ld.channels || []).map(c => `${esc(c.channel)} ${c.shown}`).join(' / ');
-        ledgerStrip = `<div style="font-size:11px;color:var(--muted);margin:2px 0 8px;letter-spacing:0.3px">` +
-          `memory shown ${ld.total_shown}x · used ${ld.total_cited}x` +
-          (parts ? ` · ${parts}` : '') + `</div>`;
-      }
-    } catch(e) { /* ledger unavailable — skip strip */ }
+  ++viewRevision;
+  const request = ++todayRequest;
+  const host = $('main');
+  host.innerHTML = '<div id="daily-view"><div role="status">Reading this day…</div></div>';
+  const view = $('daily-view');
+  try {
+    const d = await checkedJSON('/api/garden/today?days_ago=' + todayDaysAgo);
+    if (request !== todayRequest || !view.isConnected) return;
+    const groups = new Map();
+    for (const n of d.nodes) {
+      if (n.kind === 'tool_call') continue;
+      if (!groups.has(n.session)) groups.set(n.session, []);
+      groups.get(n.session).push(n);
+    }
+    const blocks = [], noteBlocks = [];
+    let conversationNumber = 0;
+    for (const [session, nodes] of groups) {
+      const turns = nodes.filter(n => n.kind === 'conversation_turn');
+      const notes = nodes.filter(n => n.kind !== 'conversation_turn' && (showMachine || !n.process));
+      if (!turns.length && !notes.length) continue;
+      if (turns.length) conversationNumber++;
+      const times = (turns.length?turns:notes).map(n=>n.timestamp).filter(Boolean);
+      const span = dailySpan(times,d.day);
+      const started = (d.conversation_starts || {})[session];
+      const meta=(d.session_labels || {})[session] || {};
+      const origin=meta.origin || 'Source unknown';
+      const name=meta.account || 'Account unknown';
+      const toolLabel=!turns.length && toolNotesLabel(session,meta);
+      const shared=meta.harness==='mcp' && meta.account_locked!==1;
+      const heading=toolLabel || `${origin} · ${shared?'shared tool session':name}`;
+      (turns.length?blocks:noteBlocks).push(`<section class="sess-block" style="overflow-wrap:anywhere;min-width:0">
+        <div class="sess-head"><span class="sess-title">${esc(heading)}</span>
+          <span class="sess-count">${turns.length ? turns.length+' '+(turns.length===1?'turn':'turns')+' on this day' : notes.length+' saved notes'}</span></div>
+        ${span ? `<div class="hub-sub">${span}</div>` : ''}
+        <details><summary>${turns.length?'Conversation':'Agent notes'} details</summary>
+          <div>Session: ${esc(session || 'unavailable')}</div>
+          <div>${shared?'Recorded under shared tool session':'Recorded account'}: ${esc(name)}</div>
+          <div>Recorded harness: ${esc(meta.harness || 'unknown')}</div>
+          <div>Recorded model labels: ${esc([...new Set(nodes.map(n=>n.model || 'unknown'))].join(', '))}</div>
+        </details>
+        ${notes.length ? `<details><summary>${notes.length} notes and highlights</summary>${notes.map(n=>cardHTML(n)).join('')}</details>` : ''}
+        ${turns.length ? `<button class="abtn" aria-expanded="false" onclick="toggleDailyReader(event,this,'${jesc(session)}','${jesc(d.day)}')">Read this day's conversation</button><div style="display:none"></div>` : ''}
+        ${turns.length && started ? `<div><button class="abtn" aria-expanded="false" onclick="toggleDailyReader(event,this,'${jesc(session)}','')">Open full conversation (started ${esc(readerTime(started))})</button><div style="display:none"></div></div>` : ''}
+      </section>`);
+    }
+    view.innerHTML = `<div class="breadcrumb" style="display:flex;gap:8px;flex-wrap:wrap">
+      <button class="backbtn" onclick="goBack()">← Back</button><span>${esc(localDateLabel(d.day))}</span>
+      <button class="abtn" onclick="todayDaysAgo++;renderToday()">Earlier</button>
+      ${todayDaysAgo ? '<button class="abtn" onclick="todayDaysAgo--;renderToday()">Later</button><button class="abtn" onclick="todayDaysAgo=0;renderToday()">Today</button>' : ''}</div>
+      <div class="hint">Activity for this calendar day · ${esc(d.timezone)}. Times below use your browser timezone. Source, account and model labels reflect saved metadata; they do not verify who wrote an item.</div>
+      <details ontoggle="if(this.open) loadDailyLedger(this)"><summary>Memory activity</summary><div data-ledger>Open to read memory activity.</div></details>
+      <h2>Conversations (${blocks.length})</h2><div class="tl">${blocks.join('') || '<div class="empty">No visible conversations on this day.</div>'}</div>
+      ${noteBlocks.length ? `<h2>Notes saved by agents (${noteBlocks.length})</h2><div class="tl">${noteBlocks.join('')}</div>` : ''}`;
+  } catch(e) {
+    if (request === todayRequest && view.isConnected) view.innerHTML = '<div role="alert">Couldn’t load this day — <button class="abtn" onclick="renderToday()">retry</button></div>';
   }
-  // The digest box is gone (Today was too noisy) — due/fading live on the
-  // Desk; the two counts worth keeping fold into the hint line below.
-  const learned = meaning.filter(n => n.kind === 'decision' || n.kind === 'insight').length;
-  const emerged = meaning.filter(n => n.kind === 'idea' || n.kind === 'question' || n.kind === 'hypothesis').length;
-
-  // one block per session: humanized header · highlight (meaning) cards · a
-  // collapsed "N turns — read" expander that lazy-loads the conversation reader.
-  const blocks = order.map((s, i) => {
-    const nodes = bySession[s];
-    const lbl = sessionLabel(nodes);
-    // the REGISTER: highlights show your life; the machine's work-notes wait
-    // behind the ⚙ toggle (the conversation reader below is untouched).
-    const highlights = nodes.filter(n => TODAY_MEANING.has(n.kind))
-                            .filter(n => showMachine || !n.process);
-    const turns = nodes.filter(n => n.kind === 'conversation_turn');
-    if (!highlights.length && !turns.length) return null;
-    // tiny threads (1-2 node process chatter, e.g. title-generation calls)
-    // collapse below the stream instead of standing as full session blocks.
-    const tiny = nodes.length <= 2 && !highlights.length;
-    const modelChips = lbl.models.map(m =>
-      `<span class="sess-model">${esc(m)}</span>`).join('');
-    const readBar = turns.length ? `
-      <div class="sess-read" onclick="toggleTurns(event, this, '${jesc(s)}')">
-        <span class="sess-read-caret">▸</span>
-        <span>${turns.length} ${turns.length === 1 ? 'turn' : 'turns'} — read</span>
-      </div>
-      <div class="sess-turns" data-loaded="0" style="display:none"></div>` : '';
-    return { tiny, html: `
-      <div class="sess-block">
-        <div class="sess-head">
-          <span class="sess-title">${esc(lbl.title)}</span>
-          ${lbl.range ? `<span class="sess-range">${lbl.range}</span>` : ''}
-          ${modelChips}
-          <span class="sess-count">${nodes.length} ${nodes.length === 1 ? 'node' : 'nodes'}</span>
-        </div>
-        ${highlights.map(n => cardHTML(n)).join('')}
-        ${readBar}
-      </div>` };
-  }).filter(Boolean);
-  const mainHTML = blocks.filter(b => !b.tiny).map(b => b.html).join('');
-  const tinyList = blocks.filter(b => b.tiny);
-
-  $('main').innerHTML = `
-    <div class="breadcrumb" style="display:flex;gap:8px;align-items:center">
-      <button class="backbtn" onclick="goBack()">← Back</button>
-      <span>${esc(dayLabel)}${todayDaysAgo ? ` <span class="hub-sub">${esc(d.day || '')}</span>` : ''}</span>
-      <button class="abtn" title="one day earlier" onclick="todayDaysAgo++;renderToday()">◂ earlier</button>
-      ${todayDaysAgo ? `<button class="abtn" title="one day later" onclick="todayDaysAgo--;renderToday()">later ▸</button>
-      <button class="abtn" onclick="todayDaysAgo=0;renderToday()">today</button>` : ''}
-    </div>
-    ${ledgerStrip}
-    <div class="hint" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
-      <span>${todayDaysAgo ? `What happened that day` : `What happened since you left`} — every session, grouped by conversation.
-      <b>${meaning.length}</b> memories · <b>${order.length}</b> ${order.length === 1 ? 'session' : 'sessions'}${learned ? ` · <b>${learned}</b> learned` : ''}${emerged ? ` · <b>${emerged}</b> emerged` : ''}.</span>
-      <button class="abtn" style="border-color:var(--muted);color:var(--muted)"
-        onclick="todayBrain=!todayBrain;renderToday()">${icon('spark','🧠','s16')} brain${todayBrain ? ' ▾' : ''}</button>
-    </div>
-    <div class="tl">${mainHTML || '<div class="empty">Nothing captured today yet — plant the first thought above.</div>'}
-    ${tinyList.length ? `<div class="hint" style="cursor:pointer" onclick="const z=document.getElementById('tiny-threads');z.style.display=z.style.display==='none'?'block':'none'">▸ ${tinyList.length} tiny thread${tinyList.length === 1 ? '' : 's'} collapsed — quick calls &amp; titles, no meaning captured</div><div id="tiny-threads" style="display:none">${tinyList.map(b => b.html).join('')}</div>` : ''}</div>`;
 }
+async function loadDailyLedger(details) {
+  const zone=details.querySelector('[data-ledger]');
+  if (zone.dataset.loaded) return;
+  zone.textContent='Checking memory activity…';
+  try { const d=await checkedJSON('/api/garden/ledger');
+    zone.textContent=`Memory shown ${d.total_shown} times · cited ${d.total_cited} times. This is the memory ledger, separate from the selected day's conversations.`;
+    zone.dataset.loaded='1';
+  } catch(e) { zone.textContent='Memory activity unavailable. Close and reopen to retry.'; }
+}
+async function toggleDailyReader(e, button, session, day) {
+  e.stopPropagation();
+  const zone = button.nextElementSibling;
+  zone.classList.add('reader');
+  const open = zone.style.display === 'none';
+  zone.style.display = open ? 'block' : 'none';
+  button.setAttribute('aria-expanded', String(open));
+  if (open && !zone.dataset.loaded) await dailyPage(zone, session, day, 0);
+}
+async function dailyPage(zone, session, day, offset, row=null) {
+  if (row) row.disabled = true;
+  else zone.innerHTML = '<div role="status">Reading conversation…</div>';
+  try {
+    const query = '?offset=' + offset + (day ? '&day=' + encodeURIComponent(day) : '');
+    const d = await checkedJSON('/api/garden/session/' + encodeURIComponent(session) + '/conversation' + query);
+    const html = d.turns.map(t=>`<div class="turn ${t.speaker==='user'?'turn-you':t.speaker==='system'?'turn-system':'turn-ai'}" style="overflow-wrap:anywhere;${t.speaker==='system'?'border-left:3px dashed currentColor;':''}">
+      <div class="turn-meta"><span>${t.speaker==='user'?'User (recorded role)':t.speaker==='system'?'Runtime/system message (recorded)':esc(t.model || 'agent')+' (recorded label)'}</span>
+        <span>${esc(readerTime(t.ts))}</span></div>
+      <div class="turn-text">${esc(t.text).split(/\n{2,}/).map(p=>'<p>'+p.replace(/\n/g,'<br>')+'</p>').join('')}</div></div>`).join('');
+    if (row) row.remove();
+    else zone.innerHTML = `<div class="hub-sub">${day ? 'This day only' : 'Full conversation — all dates'} · ${d.total} visible turns</div>`;
+    zone.insertAdjacentHTML('beforeend', html || '<div class="empty">No visible turns.</div>');
+    if (d.next_offset !== null) {
+      const more = document.createElement('button');
+      more.className = 'abtn'; more.textContent = 'Load more turns';
+      more.onclick = ev => { ev.stopPropagation(); dailyPage(zone,session,day,d.next_offset,more); };
+      zone.appendChild(more);
+    }
+    zone.dataset.loaded = '1';
+  } catch(e) {
+    if (row) { row.disabled=false; row.textContent='Couldn’t load more — retry'; }
+    else { zone.innerHTML=''; const retry=document.createElement('button'); retry.className='abtn'; retry.textContent='Couldn’t read this conversation — retry'; retry.onclick=()=>dailyPage(zone,session,day,offset); zone.appendChild(retry); }
+  }
+}
+
 
 // Expand/collapse a session's turns; lazy-load the conversation reader once.
 async function toggleTurns(e, bar, session) {
@@ -6147,7 +6671,9 @@ async function loadMoreTurns(e, row, session, offset) {
 }
 
 async function renderReview() {
+  const renderCurrent = beginViewRender();
   const d = await fetch('/api/garden/review').then(r => r.json());
+  if (!renderCurrent()) return;
   $('main').innerHTML = `
     <div class="hint">The due-pressure queue — the same scheduler that feeds the model's memory feeds yours.
     Tending a memory (<b>✓ still true</b>) grows its stability; it returns less often. Archive what's stale.</div>
@@ -6156,7 +6682,9 @@ async function renderReview() {
 }
 
 async function renderHubs() {
+  const renderCurrent = beginViewRender();
   const d = await fetch('/api/garden/hubs').then(r => r.json());
+  if (!renderCurrent()) return;
   $('main').innerHTML = `
     <div class="hint">Topic hubs grow from tags; gold hubs were synthesized by the consolidation pass while you slept.</div>
     <div class="tag-cloud">${d.tags.map(t =>
@@ -6167,13 +6695,17 @@ async function renderHubs() {
 }
 
 async function renderHub(tag) {
+  const renderCurrent = beginViewRender();
   const head = `<div class="breadcrumb"><a onclick="show('hubs')">hubs</a> / ${esc(tag)}</div>
     <div class="hub-head">${esc(tag)}</div>`;
   let r, d;
   try {
     r = await fetch('/api/garden/hub/' + encodeURIComponent(tag));
+  if (!renderCurrent()) return;
     d = await r.json();
+  if (!renderCurrent()) return;
   } catch (e) { d = null; }
+  if (!renderCurrent()) return;
   // A failed/invalid response must NOT masquerade as an empty tag — distinguish
   // "couldn't load" (offer retry) from a genuine zero-membership result.
   if (!r || !r.ok || !d || d.error || !Array.isArray(d.nodes)) {
@@ -6194,6 +6726,7 @@ async function renderHub(tag) {
 }
 
 function renderSearch() {
+  ++viewRevision;
   $('main').innerHTML = `
     <div class="hint">Hybrid recall — dense semantics + sparse keywords + importance. The exact pathway the model uses. (Ctrl+K from anywhere)</div>
     <input id="search-box" class="hbtn" style="width:100%;padding:12px 16px;font-size:15px;text-align:left;background:var(--card);color:var(--ink)"
@@ -6203,10 +6736,12 @@ function renderSearch() {
 }
 
 async function doSearch() {
+  const actionCurrent = viewGuard();
   const q = $('search-box').value.trim();
   if (!q) return;
   $('search-results').innerHTML = '<div class="empty">recalling…</div>';
   const d = await fetch('/api/garden/search?q=' + encodeURIComponent(q)).then(r => r.json());
+  if (!actionCurrent()) return;
   $('search-results').innerHTML = d.results.length
     ? `<div class="hint">${d.results.length} memories · ${d.mode} recall</div>` +
       d.results.map(n => cardHTML(n, {score: n.score})).join('')
@@ -6219,8 +6754,16 @@ async function doSearch() {
 // back button is wired to the same stack via pushState/popstate.
 let navStack = [];
 let _restoring = false;
+let _leaveConfirmed = false;   // set by goBack() so its own popstate does not ask twice
 function pushView() {
   if (_restoring) return;
+  if (view === 'workspace') {
+    // Never snapshot the frame: Back re-checks status and loads a fresh one.
+    navStack.push({ html: null, y: 0, v: 'workspace' });
+    if (navStack.length > 30) navStack.shift();
+    try { history.pushState({ garden: navStack.length }, ''); } catch (e) {}
+    return;
+  }
   const m = $('main');
   if (!m || !m.innerHTML) return;
   navStack.push({ html: m.innerHTML, y: window.scrollY, v: view });
@@ -6228,14 +6771,17 @@ function pushView() {
   try { history.pushState({ garden: navStack.length }, ''); } catch (e) {}
 }
 function goBack() {
+  if (!leaveWorkspaceOK()) return;
   // Route through browser history so the URL/back-button state stays in sync;
   // popstate does the actual restore. Fallback restores directly.
-  if (navStack.length && history.state && history.state.garden) { history.back(); return; }
+  if (navStack.length && history.state && history.state.garden) { _leaveConfirmed = true; history.back(); return; }
   restoreView();
 }
 function restoreView() {
+  ++viewRevision;
   if (!navStack.length) { _restoring = true; try { show('hub'); } finally { _restoring = false; } return; }
   const s = navStack.pop();
+  if (s.html === null) { view = s.v; setWayline(view); renderWorkspace(); return; }
   _restoring = true;
   try {
     view = s.v;
@@ -6244,7 +6790,152 @@ function restoreView() {
     requestAnimationFrame(() => window.scrollTo(0, s.y));
   } finally { _restoring = false; }
 }
-window.addEventListener('popstate', () => { if (navStack.length) restoreView(); });
+window.addEventListener('popstate', () => {
+  const confirmed = _leaveConfirmed;
+  _leaveConfirmed = false;
+  if (!confirmed && !leaveWorkspaceOK()) { try { history.pushState({ garden: navStack.length }, ''); } catch (e) {} return; }
+  if (navStack.length) restoreView();
+});
+
+// ── Workspace (ADE, embedded) ────────────────────────────────────────────────
+// Leaving UNLOADS the frame (main is replaced), so ADE stops polling. Garden
+// cannot see inside ADE, so the warning states the limits instead of guessing.
+const WORKSPACE_LEAVE = 'Leave the workspace?\n\nLeaving this page does not stop ADE. Use Stop; exiting the dashboard server also stops ADE. Text you typed is usually kept for this browser tab. '
+  + 'Pictures you attached but did not send, an open title edit and your scroll position are not kept. '
+  + 'Anything you already sent keeps going \u2014 closing does not cancel it.';
+function leaveWorkspaceOK() {
+  return view !== 'workspace' || !$('workspace-frame') || confirm(WORKSPACE_LEAVE);
+}
+window.addEventListener('beforeunload', e => {
+  if (view === 'workspace' && $('workspace-frame')) { e.preventDefault(); e.returnValue = ''; }
+});
+const WORKSPACE_WHY = {
+  not_configured: "The workspace isn't set up for Garden yet.",
+  config_unreadable: "Garden couldn't read its workspace settings.",
+  config_invalid: "Garden's workspace settings aren't valid.",
+  not_running: "The workspace isn't running.",
+};
+
+
+async function restartCairn(stopWorkspace = false) {
+  const button = document.getElementById('restart-btn');
+  const status = document.getElementById('restart-status');
+  if (button.disabled) return;
+  button.disabled = true;
+  try {
+    const response = await fetch('/api/garden/restart', {
+      method:'POST', headers:{'Content-Type':'application/json','X-Cairn-Restart':'1'},
+      body:JSON.stringify({stop_workspace:stopWorkspace})
+    });
+    const result = await response.json();
+    if (response.status === 409 && result.state === 'workspace_running') {
+      button.disabled = false;
+      let dialog = document.getElementById('restart-dialog');
+      if (!dialog) {
+        dialog = document.createElement('dialog');
+        dialog.id = 'restart-dialog';
+        dialog.setAttribute('aria-labelledby','restart-title');
+        dialog.style.cssText = 'width:min(440px,calc(100vw - 32px));max-height:calc(100vh - 32px);margin:auto;padding:28px;border:1px solid var(--line);border-radius:16px;background:var(--card);color:var(--ink)';
+        dialog.innerHTML = '<h2 id="restart-title">Restart Cairn?</h2><p>Cairn Workspace is running. Cairn will stop it cleanly before restarting. Wait for any active work to finish before continuing.</p><form method="dialog" style="display:flex;gap:12px;justify-content:flex-end;margin-top:18px;flex-wrap:wrap"><button class="hbtn" value="cancel" autofocus>Cancel</button><button class="hbtn" value="restart">Stop workspace and restart</button></form>';
+        dialog.addEventListener('close', () => {
+          if (dialog.returnValue === 'restart') restartCairn(true);
+        });
+        document.body.appendChild(dialog);
+      }
+      dialog.returnValue = '';
+      dialog.showModal();
+      return;
+    }
+    if (response.status !== 202 || !result.restarting)
+      throw new Error(result.detail || 'Cairn could not restart. Please try again.');
+    status.textContent = 'Restarting Cairn…';
+    const deadline = Date.now()+150000;
+    while (Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve,750));
+      try {
+        const fresh = await fetch('/garden', {cache:'no-store', signal:AbortSignal.timeout(2500)});
+        const instance = fresh.headers.get('X-Cairn-Instance');
+        if (fresh.ok && fresh.headers.get('X-Cairn-App') === 'garden/1' &&
+            instance && instance !== result.instance) {
+          location.reload();
+          return;
+        }
+        if (fresh.body) await fresh.body.cancel();
+      } catch (_) {}
+    }
+    throw new Error('Cairn is taking longer to restart. Reopen the app or try the restart command.');
+  } catch (error) {
+    status.textContent = error.message || 'Cairn could not restart.';
+    button.disabled = false;
+  }
+}
+
+function mountWorkspaceControls() {
+  const root = $('ade-controls');
+  if (!root) return;
+  import('/garden/ade-controls.mjs').then(m => {
+    if (root.isConnected) m.mountADEControls(root, {
+      onStateChange: (state, info) => {
+        if (view !== 'workspace' || !root.isConnected) return;
+        // A known address counts only while RUNNING; after Stop the host status decides, so the old frame goes.
+        if ((state === 'RUNNING') !== !!$('workspace-frame')) renderWorkspace(true, state === 'RUNNING' && info ? info.url : null);
+      },
+      onLeave: leaveWorkspaceNow,
+      onTheme: theme => {
+        const want = theme === 'dusk' ? 'dusk' : '';
+        if ((document.body.dataset.theme || '') === want) return;
+        document.body.dataset.theme = want;
+        localStorage.setItem('garden-theme', want);
+        applyThemeLabel();
+      },
+      theme: () => document.body.dataset.theme === 'dusk' ? 'dusk' : 'dawn',
+    });
+  }).catch(() => {
+    root.textContent = 'Workspace controls are unavailable. The installation needs attention.';
+    root.setAttribute('role', 'alert');
+  });
+}
+// The workspace's own Garden button. Leaving never stops the workspace, so there is nothing to confirm.
+function leaveWorkspaceNow() {
+  if (view !== 'workspace') return;
+  if (navStack.length && history.state && history.state.garden) { _leaveConfirmed = true; history.back(); return; }
+  restoreView();
+}
+
+// The loopback workspace, with or without its trailing '/'; always framed as the canonical 'http://127.0.0.1:<port>/'.
+const WORKSPACE_URL = /^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}\/?$/;
+const workspaceHref = u => typeof u === 'string' && WORKSPACE_URL.test(u) ? (u.endsWith('/') ? u : u + '/') : null;
+// workspace_host says RUNNING (older hosts: reachable). The controls card shows these itself, so no line goes under it.
+const WORKSPACE_RUNS = ['RUNNING', 'reachable'];
+const WORKSPACE_CARD = ['STOPPED', 'UNCLEAN', 'STARTING', 'not_running'];
+let _workspaceGen = 0;
+async function renderWorkspace(passive = false, knownUrl = null) {
+  const gen = ++_workspaceGen;
+  if (location.origin !== 'http://127.0.0.1:7331') {
+    $('main').innerHTML = '<p>To use the workspace, open Garden at <a href="http://127.0.0.1:7331/garden">http://127.0.0.1:7331/garden</a>.</p>';
+    return;
+  }
+  let url = workspaceHref(knownUrl), d = null;
+  if (!url) {
+    try { d = await fetch('/api/garden/workspace-status').then(r => r.json()); }
+    catch (e) { d = { state: 'unavailable', reason: 'garden_request_failed' }; }
+    if (view !== 'workspace' || gen !== _workspaceGen) return;   // moved on, or a newer check started
+    url = d && WORKSPACE_RUNS.includes(d.state) ? workspaceHref(d.url || d.workspace_url) : null;
+  }
+  const head = '<div class="breadcrumb"><button class="backbtn" onclick="goBack()">← Back</button><span>Workspace</span></div><section id="ade-controls" aria-label="Workspace controls"></section>';
+  // A passive readiness miss retains controls; the next status poll retries.
+  if (!url && passive && $('ade-controls') && !$('workspace-frame')) return;
+  if (!url) {
+    // Stopped, unclean, starting, or running before its address is ready: the controls card says so itself.
+    // Only a real fault (UNAVAILABLE, a failed request) keeps one plain line under it.
+    const why = d && !WORKSPACE_CARD.includes(d.state) && !WORKSPACE_RUNS.includes(d.state) ? (WORKSPACE_WHY[d.state] || "The workspace isn't available right now.") + (d.reason ? ' (' + d.reason + ')' : '') : '';
+    $('main').innerHTML = head + (why ? '<p class="hint" role="status">' + esc(why) + '</p>' : '');
+    mountWorkspaceControls();
+    return;
+  }
+  $('main').innerHTML = head + '<iframe id="workspace-frame" title="Workspace" src="' + esc(url) + '" referrerpolicy="no-referrer"></iframe>';
+  mountWorkspaceControls();
+}
 
 async function openNode(e, id, opts) {
   if (e) e.stopPropagation();
@@ -6315,7 +7006,7 @@ document.addEventListener('keydown', e => {
   }
 });
 
-show('hub');
+show(new URLSearchParams(location.search).get('view') === 'workspace' || location.hash === '#workspace' ? 'workspace' : 'hub');
 
 // Keep the Hub fresh — the human's curated "live feed". Re-render only when the
 // data actually changed (cheap signature) so it never resets your scroll/hover
@@ -6325,8 +7016,11 @@ show('hub');
 let _hubSig = '';
 setInterval(async () => {
   if (view !== 'hub') return;
+  const current = viewGuard();
   try {
     const d = await fetch('/api/garden/hub').then(r => r.json());
+    if (view !== 'hub') return;
+    if (!current()) return;
     const slv = d.since_last_visit || {};
     const sig = ((d.just_captured && d.just_captured[0] && d.just_captured[0].id) || '')
               + '|' + (slv.count || 0)

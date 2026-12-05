@@ -5,8 +5,8 @@ The old path decoded and dot-producted EVERY embedding in interpreted Python
 on EVERY query: ~4.4M interpreter ops at 5.7k nodes (~1-2s), minutes at 100k.
 That was the "migrate to LanceDB at 20k nodes" wall.
 
-This index keeps the charter (no external deps — numpy is the embedder's
-own dependency, already the fast path in edges.py) and removes the wall:
+This index keeps the charter (stdlib + numpy — numpy is a base dependency,
+already the fast path in edges.py) and removes the wall:
 
   - One contiguous, L2-normalized float32 matrix held in process.
   - Cosine for all N nodes = one matmul. 100k x 384 ≈ 10ms.

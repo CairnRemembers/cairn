@@ -17,9 +17,9 @@ import cairn.vault as vaultmod
 import cairn.accounts as acctmod
 from cairn.__main__ import cmd_account
 
-SLAP = "a1a1a1a1-0000-4000-8000-000000000001"
-SING = "b2b2b2b2-0000-4000-8000-000000000002"
-ORG_L = "c3c3c3c3-0000-4000-8000-000000000003"
+ACCT_A = "a1a1a1a1-0000-4000-8000-000000000001"
+ACCT_B = "b2b2b2b2-0000-4000-8000-000000000002"
+ORG_A = "c3c3c3c3-0000-4000-8000-000000000003"
 SID = "e5e5e5e5-0000-4000-8000-000000000005"
 
 
@@ -43,8 +43,8 @@ def fresh(tmp_path, monkeypatch):
     acctmod._DESKTOP_MEMO.clear()
     (tmp_path / ".cairn").mkdir(parents=True, exist_ok=True)
     (tmp_path / ".cairn" / "accounts.json").write_text(json.dumps({
-        "corp":     {"label": "Corp", "maker": "Claude", "stable_id": SING},
-        "acme": {"label": "Acme", "maker": "Claude", "stable_id": SLAP},
+        "corp":     {"label": "Corp", "maker": "Claude", "stable_id": ACCT_B},
+        "acme": {"label": "Acme", "maker": "Claude", "stable_id": ACCT_A},
     }), encoding="utf-8")
     yield
     acctmod._DESKTOP_MEMO.clear()
@@ -60,7 +60,7 @@ def _seed_session(tmp_path, account, locked=0):
 
 
 def test_doctor_reports_mismatch(tmp_path, capsys):
-    _mk_desktop(tmp_path, SLAP, ORG_L, SID)     # Desktop proof says acme
+    _mk_desktop(tmp_path, ACCT_A, ORG_A, SID)     # Desktop proof says acme
     _seed_session(tmp_path, "corp")            # but the DB says corp
     cmd_account(["doctor"])
     out = capsys.readouterr().out
@@ -70,7 +70,7 @@ def test_doctor_reports_mismatch(tmp_path, capsys):
 
 
 def test_fix_session_repairs_and_locks(tmp_path):
-    _mk_desktop(tmp_path, SLAP, ORG_L, SID)
+    _mk_desktop(tmp_path, ACCT_A, ORG_A, SID)
     _seed_session(tmp_path, "corp")
     acctmod._DESKTOP_MEMO.clear()
     cmd_account(["fix-session", SID, "acme"])
@@ -86,7 +86,7 @@ def test_fix_session_repairs_and_locks(tmp_path):
 
 
 def test_fix_session_recomputes_from_proof_when_no_slug(tmp_path):
-    _mk_desktop(tmp_path, SLAP, ORG_L, SID)
+    _mk_desktop(tmp_path, ACCT_A, ORG_A, SID)
     _seed_session(tmp_path, "corp")
     acctmod._DESKTOP_MEMO.clear()
     cmd_account(["fix-session", SID])           # no slug -> use Desktop proof
@@ -105,8 +105,8 @@ def test_fix_session_never_guesses_without_id(tmp_path, capsys):
 def test_backfill_dryrun_is_readonly_then_apply(tmp_path, capsys):
     AGREE = "aaaaaaaa-1111-1111-1111-111111111111"
     UNCOV = "bbbbbbbb-2222-2222-2222-222222222222"
-    _mk_desktop(tmp_path, SLAP, ORG_L, SID)      # proof acme (DB says corp -> repair)
-    _mk_desktop(tmp_path, SLAP, ORG_L, AGREE)    # proof acme (DB says acme -> lock)
+    _mk_desktop(tmp_path, ACCT_A, ORG_A, SID)      # proof acme (DB says corp -> repair)
+    _mk_desktop(tmp_path, ACCT_A, ORG_A, AGREE)    # proof acme (DB says acme -> lock)
     v = vaultmod.Vault(db_path=tmp_path / "cairn.db")
     for sid, acct in [(SID, "corp"), (AGREE, "acme"),
                       (UNCOV, "corp"), ("import-x", "gpt")]:

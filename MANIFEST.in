@@ -1,2 +1,4 @@
 recursive-include cairn/assets *
 prune tests
+prune docs
+prune experiments

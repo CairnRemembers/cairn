@@ -3,8 +3,8 @@
 This project uses **Cairn** — a local-first episodic memory vault **shared across
 every model that works here**. You are one worker in a multi-model system: other
 models have written to this vault before you, and others will after. There is one
-vault on this machine (`~/.cairn/cairn.db`); Claude, Codex, and any other connected
-AI all read and write it. Read this once, then follow it.
+vault on this machine (`~/.cairn/cairn.db`); Claude, Codex, Gemini/Antigravity and any
+other connected AI all read and write it. Read this once, then follow it.
 
 > **Human reading this?** You want [README.md](README.md) / [QUICKSTART.md](QUICKSTART.md) —
 > this file is the *agent's* operating protocol, not a human install guide.
@@ -45,6 +45,13 @@ It prints, with a fix for each gap:
 > Verify those with `codex mcp list` and `cairn codex-hook status`. A missing line
 > for a client you don't use is normal — don't rewrite a working config over it.
 
+> **Reading doctor's `AUDIT` line:** it shows the **last nightly audit report** —
+> `LAST NIGHTLY REPORT (not a live run): …` — read-only; doctor never runs the audit.
+> "None recorded" means no active audit warning, **not** that the live vault is clean
+> (a clean audit writes nothing). Report what it says; don't run `audit --write` or
+> `sleep` to "fix" it unless the human asks. The **Codex native capture** line is the
+> same kind of signal for native Codex capture: `UNKNOWN` means investigate, not fine.
+
 **If `doctor` says the vault is EMPTY:** you are either a fresh install (fine —
 just start capturing) **or a remote/cloud agent with no access to the user's real
 vault.** In the second case, do NOT import anything or assume prior context — say
@@ -74,6 +81,27 @@ python -m cairn setup
 per-harness commands** — `connect --global` is Claude-only and does *not* cover Codex;
 `setup` is the one path that gets both right. Capture takes effect on **new** chats.
 
+**Two wires `setup` does not cover** — offer them only if the human uses that tool, and
+only on their yes:
+
+- **Antigravity / Gemini:** `python -X utf8 -m cairn.antigravity_hook install` adds
+  Cairn's SessionStart (orient) and Stop (capture) hooks to `~/.gemini/config/hooks.json`,
+  keeping any hooks already there. Verify with `python -X utf8 -m cairn.antigravity_hook
+  status` → **INSTALLED**. Run it with the Python that has Cairn installed.
+- **Codex native capture (Codex Desktop & CLI):** a **Stop** hook running
+  `<full-path-to-python> -X utf8 -m cairn.codex_hook --event Stop` in Codex's hook
+  settings (optional **PostToolUse** with `--event PostToolUse`, diagnostics only).
+  Codex makes the human review and trust each hook in its own settings — **you cannot
+  and must not approve that for them.** Walk-through: [QUICKSTART §6e](QUICKSTART.md#6e--native-capture-for-codex-desktop--cli--optional--new-in-040).
+
+**Windows desktop app** (optional, the human's call): `.\install.ps1 -DesktopShortcut`
+from a source checkout, or `python -m cairn.desktop_launcher --install-shortcut` after a
+pip install (run it with the Python that has Cairn), creates a Cairn Desktop shortcut that
+opens Garden as an app window. It installs nothing else. To restart Cairn from a
+terminal: `python -m cairn.desktop_launcher --restart`. It refuses while Cairn Workspace
+is running; add `--stop-workspace` only on the human's yes, because that stops their
+teammates.
+
 - **Tell them how to undo it:** `cairn disconnect --global` / `cairn codex-hook uninstall`
   turns it off; `cairn capture off` pauses without disconnecting; `cairn setup` reviews anytime.
 
@@ -87,8 +115,8 @@ has its own one-time wire — full walk-throughs in [QUICKSTART.md](QUICKSTART.m
 - **Codex:** the `[mcp_servers.cairn]` block in `~/.codex/config.toml`, plus the memory
   protocol in `~/.codex/AGENTS.md` — **append to an existing AGENTS.md; never replace
   what's there** ([QUICKSTART §6](QUICKSTART.md#6--use-cairn-from-codex)).
-- **Claude Desktop / Cursor / any MCP client:** an MCP entry in that client's own
-  config pointing at `python -X utf8 -m cairn mcp` (the MCP-client note in
+- **Claude Desktop / Cursor / Antigravity / any MCP client:** an MCP entry in that
+  client's own config pointing at `python -X utf8 -m cairn mcp` (the MCP-client note in
   [QUICKSTART.md](QUICKSTART.md)).
 
 ## Step 3 — at the start of every session
@@ -105,6 +133,20 @@ gists and capped previews; the complete stored text of any node is one step
 away — `python -m cairn read <id>` prints it in full; over MCP, `cairn_read`
 pulls a long node whole with a raised `max_chars`. Before relying on a
 summary of something important, read it in full.
+
+**Live tail vs. history — know which one you're looking at.** `cairn_logs` /
+`cairn_recent` are the **live tail**: every node, newest first, including today's.
+`cairn_fetch` / `cairn_search` are **history**: embedded nodes only. New nodes stay
+un-embedded until the next `cairn sleep`, and `cairn_logs` marks them **`○`** — fetch and
+search cannot see them yet.
+
+**Claim discipline — three layers, every time.** Before you call anything new, stale,
+broken, decided or still open, check: **(1)** the live tail (`cairn_logs`), **(2)** the
+full history (`cairn_search` / `cairn_fetch`, in the subject's own words), **(3)** the
+live source (code, git, filesystem, web). Absence in one layer is never evidence. Say
+which layers you checked. `orient` recites this as its **CLAIM CHECK** line. When a
+warning and its correction both exist, read the correction — ranking can put the
+warning first.
 
 **You don't start the session — the harness does.** Each chat has its own session
 id, and the hooks stamp it as you work, so your captures and `cairn` commands all
@@ -179,6 +221,22 @@ python -m cairn account rename <key> "My Work Claude"     # renames a galaxy's d
   never-slept vault renders as one center cloud no matter how many accounts exist.
   Run `cairn sleep` once (then restart the dashboard) before concluding galaxies
   are merged.
+
+## If you are a teammate in Cairn Workspace
+
+Cairn Workspace (Garden → **Workspace**) puts Claude, Codex and Gemini in one local
+room. If you're running there:
+
+- **Pass the baton only when it helps.** End your reply with a standalone `NEXT: <Name>`
+  (or `NEXT: ALL`) to hand the turn to a teammate; otherwise just stop and the turn
+  returns to the human.
+- **Hand off cleanly near your context limit.** When your message carries a
+  `[Cairn checkpoint: …]` line, you may answer with a standalone
+  `HANDOFF_READY: <summary>` line; the human decides whether a fresh seat takes over.
+- **Respect your access and trust tier.** Fresh chats are read-only unless the human
+  granted edit access for one folder. Words from an **Advisory** teammate come with a
+  note to verify them against files and tests — do that before acting on them.
+- **Never approve on the human's behalf**, in the Workspace or in any linked app.
 
 ## Step 6 — don't break the laws
 

@@ -120,7 +120,8 @@ def test_triage_is_additive_and_legacy_keys_are_untouched(home, vault):
     _seed_all(vault, home)
     d = _payload(home, vault)
 
-    assert set(d.keys()) == {"projects", "dismissed", "triage"}
+    # project_review (E2) is one more additive key: the unassigned review queue.
+    assert set(d.keys()) == {"projects", "dismissed", "triage", "project_review"}
     assert isinstance(d["projects"], list) and isinstance(d["dismissed"], list)
     declared = [p for p in d["projects"] if not p["emerging"]]
     assert {p["tag"] for p in declared} == {"cairn", "skills"}

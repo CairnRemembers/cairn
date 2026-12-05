@@ -45,10 +45,25 @@ def _write_snapshot(home, files):
     return snap
 
 
+GOOD_MODULES = (b'[{"idx": 0, "name": "0", "path": "", "type": "sentence_transformers.models.Transformer"}, '
+                b'{"idx": 1, "name": "1", "path": "1_Pooling", "type": "sentence_transformers.models.Pooling"}, '
+                b'{"idx": 2, "name": "2", "path": "2_Normalize", "type": "sentence_transformers.models.Normalize"}]')
+
+
 def _complete_files(weight=GOOD_WEIGHT):
     files = {rel: b"{}" for rel in embed.DEFAULT_MODEL_REQUIRED_FILES}
+    files["modules.json"] = GOOD_MODULES
     files["model.safetensors"] = weight
     return files
+
+
+@pytest.fixture(autouse=True)
+def _pin_fake_files(monkeypatch):
+    """The fixtures' non-weight files are stand-ins, so pin THEIR hashes (each
+    test still pins the weight itself, as before P-MODELPIN-1)."""
+    monkeypatch.setattr(embed, "DEFAULT_MODEL_FILE_SHA256", {
+        rel: hashlib.sha256(data).hexdigest()
+        for rel, data in _complete_files().items() if rel != "model.safetensors"})
 
 
 def _install_home(monkeypatch, home):
@@ -322,3 +337,163 @@ def test_hub_shim_without_allow_patterns(tmp_path, monkeypatch):
     _online(monkeypatch)
     local = embed._verify_default_model_or_raise(embed.DEFAULT_MODEL)
     assert os.path.normcase(local) == os.path.normcase(snap)
+
+
+# ── P-MODELPIN-1: every required file pinned; modules allowlisted; no code ──
+
+def _ready(tmp_path, monkeypatch, files):
+    home = tmp_path / "home"
+    _install_home(monkeypatch, home)
+    monkeypatch.setattr(embed, "DEFAULT_MODEL_WEIGHT_SHA256", {"model.safetensors": GOOD_HASH})
+    snap = _write_snapshot(home, files)
+    _install_fake_hub(monkeypatch, home)
+    rec = _install_fake_st(monkeypatch)
+    _online(monkeypatch)
+    return snap, rec
+
+
+def test_real_pins_cover_exactly_the_required_files():
+    import importlib
+    real = importlib.reload(embed)            # undo the autouse stand-in pins for this check
+    pinned = set(real.DEFAULT_MODEL_FILE_SHA256) | set(real.DEFAULT_MODEL_WEIGHT_SHA256)
+    assert pinned == set(real.DEFAULT_MODEL_REQUIRED_FILES)
+    assert not set(real.DEFAULT_MODEL_FILE_SHA256) & set(real.DEFAULT_MODEL_WEIGHT_SHA256)
+    assert all(len(h) == 64 and int(h, 16) >= 0 for h in real.DEFAULT_MODEL_FILE_SHA256.values())
+
+
+def test_unchanged_snapshot_loads_from_the_verified_dir(tmp_path, monkeypatch):
+    snap, rec = _ready(tmp_path, monkeypatch, _complete_files())
+    embed.CPUEmbed()._load()
+    assert os.path.normcase(rec[-1]["path"]) == os.path.normcase(snap)
+
+
+@pytest.mark.parametrize("rel, data", [
+    ("modules.json", b'[{"idx": 0, "name": "0", "path": "", "type": "sentinel_pkg.Evil"}]'),
+    ("config.json", b'{"auto_map": {"AutoModel": "sentinel_pkg.Evil"}}'),
+    ("tokenizer_config.json", b'{"tokenizer_class": "Evil"}'),
+    ("1_Pooling/config.json", b'{"pooling_mode_cls_token": true}'),
+])
+def test_changed_ancillary_file_is_refused_before_construction(tmp_path, monkeypatch, rel, data):
+    files = _complete_files()
+    files[rel] = data
+    _snap, rec = _ready(tmp_path, monkeypatch, files)
+    with pytest.raises(RuntimeError, match="SUPPLY-CHAIN CHECK FAILED"):
+        embed.CPUEmbed()._load()
+    assert rec == [] and "sentinel_pkg" not in sys.modules
+
+
+def test_module_outside_the_allowlist_is_refused_even_if_its_pin_matches(tmp_path, monkeypatch):
+    evil = b'[{"idx": 0, "name": "0", "path": "", "type": "sentinel_pkg.Evil"}]'
+    files = _complete_files()
+    files["modules.json"] = evil
+    _snap, rec = _ready(tmp_path, monkeypatch, files)
+    monkeypatch.setitem(embed.DEFAULT_MODEL_FILE_SHA256, "modules.json", hashlib.sha256(evil).hexdigest())
+    with pytest.raises(RuntimeError, match="modules.json names a module outside"):
+        embed.CPUEmbed()._load()
+    assert rec == [] and "sentinel_pkg" not in sys.modules
+
+
+@pytest.mark.parametrize("bad", [b"{}", b"[]", b"not json", b'[{"type": null}]'])
+def test_malformed_modules_json_is_refused(tmp_path, monkeypatch, bad):
+    files = _complete_files()
+    files["modules.json"] = bad
+    _snap, rec = _ready(tmp_path, monkeypatch, files)
+    monkeypatch.setitem(embed.DEFAULT_MODEL_FILE_SHA256, "modules.json", hashlib.sha256(bad).hexdigest())
+    with pytest.raises(RuntimeError, match="modules.json"):
+        embed.CPUEmbed()._load()
+    assert rec == []
+
+
+@pytest.mark.parametrize("name", ["sentinel_pkg.py", "sub/evil.pyc", "custom.PY"])
+def test_code_file_in_the_snapshot_is_refused_and_never_runs(tmp_path, monkeypatch, name):
+    marker = tmp_path / "SENTINEL-RAN"
+    files = _complete_files()
+    files[name] = f"open({str(marker)!r}, 'w').write('x')\n".encode()
+    _snap, rec = _ready(tmp_path, monkeypatch, files)
+    with pytest.raises(RuntimeError, match="holds a code file"):
+        embed.CPUEmbed()._load()
+    assert rec == [] and not marker.exists()
+
+
+def test_required_file_without_a_pin_is_refused(tmp_path, monkeypatch):
+    _snap, rec = _ready(tmp_path, monkeypatch, _complete_files())
+    pins = dict(embed.DEFAULT_MODEL_FILE_SHA256)
+    del pins["vocab.txt"]
+    monkeypatch.setattr(embed, "DEFAULT_MODEL_FILE_SHA256", pins)
+    with pytest.raises(RuntimeError, match="'vocab.txt' has no pinned hash"):
+        embed.CPUEmbed()._load()
+    assert rec == []
+
+
+def test_gpu_path_uses_the_same_gate(tmp_path, monkeypatch):
+    files = _complete_files()
+    files["modules.json"] = b'[{"type": "sentinel_pkg.Evil"}]'
+    _snap, rec = _ready(tmp_path, monkeypatch, files)
+    _install_fake_torch(monkeypatch, cuda=True)
+    with pytest.raises(RuntimeError, match="SUPPLY-CHAIN CHECK FAILED"):
+        embed.GPUEmbed()._load()
+    assert rec == []
+
+
+def test_custom_model_warns_once_and_is_not_verified(tmp_path, monkeypatch, caplog):
+    monkeypatch.setattr(embed, "_custom_warned", False)
+    with caplog.at_level("WARNING", logger="cairn.embed"):
+        assert embed._verify_default_model_or_raise("someone/custom-model") is None
+        assert embed._verify_default_model_or_raise("someone/custom-model") is None
+    assert sum("not integrity-checked" in r.message for r in caplog.records) == 1
+
+
+# ── P-MODELPIN-1 r2: the snapshot holds exactly the pinned files ──
+
+@pytest.mark.parametrize("name", ["adapter_config.json", "adapter_model.safetensors", "added_tokens.json",
+                                  "2_Normalize/config.json", "onnx/model.onnx"])
+def test_unexpected_loader_visible_file_is_refused(tmp_path, monkeypatch, name):
+    files = _complete_files()
+    files[name] = b'{"peft_type": "LORA", "base_model_name_or_path": "sentinel"}'
+    _snap, rec = _ready(tmp_path, monkeypatch, files)
+    with pytest.raises(RuntimeError, match="unexpected file"):
+        embed.CPUEmbed()._load()
+    assert rec == []
+
+
+def test_pinned_readme_is_allowed_and_a_changed_one_is_refused(tmp_path, monkeypatch):
+    files = _complete_files()
+    files["README.md"] = b"model card"
+    snap, rec = _ready(tmp_path, monkeypatch, files)
+    monkeypatch.setattr(embed, "DEFAULT_MODEL_OPTIONAL_SHA256", {"README.md": hashlib.sha256(b"model card").hexdigest()})
+    embed.CPUEmbed()._load()
+    assert os.path.normcase(rec[-1]["path"]) == os.path.normcase(snap)
+    with open(os.path.join(snap, "README.md"), "wb") as fh:
+        fh.write(b"changed card")
+    with pytest.raises(RuntimeError, match="README.md' does not match"):
+        embed.CPUEmbed()._load()
+
+
+def test_linked_directory_in_the_snapshot_is_refused(tmp_path, monkeypatch):
+    import _winapi
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    snap, rec = _ready(tmp_path, monkeypatch, _complete_files())
+    _winapi.CreateJunction(str(outside), os.path.join(snap, "extra"))
+    with pytest.raises(RuntimeError, match="holds a link"):
+        embed.CPUEmbed()._load()
+    assert rec == []
+
+
+def test_listing_failure_is_refused(tmp_path, monkeypatch):
+    snap, rec = _ready(tmp_path, monkeypatch, _complete_files())
+    real_walk = os.walk
+
+    def broken_walk(top, onerror=None, **kw):
+        onerror(PermissionError("listing denied"))
+        return real_walk(top, onerror=onerror, **kw)
+    monkeypatch.setattr(embed.os, "walk", broken_walk)
+    with pytest.raises(RuntimeError, match="could not be listed completely"):
+        embed.CPUEmbed()._load()
+    assert rec == []
+
+
+def test_real_pins_and_optional_pins_do_not_overlap():
+    import importlib
+    real = importlib.reload(embed)
+    assert not set(real.DEFAULT_MODEL_OPTIONAL_SHA256) & set(real.DEFAULT_MODEL_REQUIRED_FILES)

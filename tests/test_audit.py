@@ -31,12 +31,6 @@ def _iso_days_ago(days: float) -> str:
     return (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
 
 
-def _backdate(v, node_id: str, days: float) -> None:
-    v.conn.execute("UPDATE nodes SET timestamp=? WHERE id=?",
-                   (_iso_days_ago(days), node_id))
-    v.conn.commit()
-
-
 def test_clean_vault_is_clean(vault):
     vault.write(MicroNode(session="s1", kind="decision",
                           query="fresh decision", model="test"))
@@ -45,25 +39,23 @@ def test_clean_vault_is_clean(vault):
 
 def test_stale_open_item_found(vault):
     n = vault.write(MicroNode(session="s1", kind="open_item",
-                              query="file the provisional patent", model="test"))
-    _backdate(vault, n.id, 30)
+                              query="file the provisional patent", model="test",
+                              timestamp=_iso_days_ago(30)))
     findings = audit(vault)
     assert any("open item" in f and "21 days" in f for f in findings)
 
 
 def test_import_sessions_exempt_from_staleness(vault):
     n = vault.write(MicroNode(session="import-chatgpt-2024", kind="open_item",
-                              query="ancient imported todo", model="test"))
-    _backdate(vault, n.id, 400)
+                              query="ancient imported todo", model="test",
+                              timestamp=_iso_days_ago(400)))
     assert not any("open item" in f for f in audit(vault))
 
 
 def test_impossible_dates_found(vault):
     n = vault.write(MicroNode(session="s1", kind="insight",
-                              query="from the future", model="test"))
-    vault.conn.execute("UPDATE nodes SET timestamp=? WHERE id=?",
-                       ("2031-01-01T00:00:00+00:00", n.id))
-    vault.conn.commit()
+                              query="from the future", model="test",
+                              timestamp=_iso_days_ago(-3650)))
     assert any("impossible timestamps" in f for f in audit(vault))
 
 

@@ -1,0 +1,72 @@
+/* Continuity shares the established ADE typography, portraits and spacing. */
+#cairn-ade-stacks .cc-scope{display:flex;gap:20px;flex-wrap:wrap;margin:0 0 12px;border-bottom:1px solid var(--ca-line)}
+#cairn-ade-stacks .cc-scope button{font:600 13px/1.5 Arial,sans-serif;color:var(--ca-muted);border:0;border-bottom:2px solid transparent;border-radius:0;background:transparent;padding:9px 0;cursor:pointer;min-height:40px}
+#cairn-ade-stacks .cc-scope [aria-pressed=true]{border-bottom-color:var(--ca-moss);color:var(--ca-ink)}
+#cairn-ade-stacks .cc-summary{display:flex;align-items:center;flex-wrap:wrap;gap:12px 22px;padding:10px 0 12px;border-top:1px solid var(--ca-line);font:12px/1.5 Arial,sans-serif;color:var(--ca-muted)}
+#cairn-ade-stacks .cc-team-link{display:flex;align-items:center;gap:10px;background:none;border:0;color:var(--ca-ink);font:inherit;padding:0;cursor:pointer}
+#cairn-ade-stacks .cc-sidebar-portraits{display:flex;align-items:center;gap:5px}
+#cairn-ade-stacks .cc-sidebar-portraits .ca-portrait{width:28px;height:28px;border:1px solid var(--ca-line);border-radius:50%;padding:2px;flex:none}
+#cairn-ade-stacks .cc-nav{padding:12px 14px;border:1px solid var(--ca-line);border-radius:6px}
+#cairn-ade-stacks .cc-nav-copy{display:flex;flex-direction:column;align-items:flex-start;gap:7px;min-width:0}
+#cairn-ade-stacks .cc-nav-copy strong{font:600 13px/1.4 Arial,sans-serif}
+#cairn-ade-stacks .cc-nav-copy small{font:11px/1.5 Arial,sans-serif;color:var(--ca-muted)}
+#cairn-ade-stacks .cc-context{display:flex;align-items:baseline;justify-content:space-between;gap:12px;flex-wrap:wrap;font:13px/1.6 Arial,sans-serif;color:var(--ca-muted)}
+#cairn-ade-stacks .cc-context>p{margin:0}
+#cairn-ade-stacks .cc-context .rc-coverage{margin:0;font:12px/1.6 Arial,sans-serif}
+#cairn-ade-stacks .cc-context .rc-coverage[open]{flex-basis:100%}
+#cairn-ade-stacks .cc-chat .lf-pager{justify-content:flex-start;flex-wrap:wrap;gap:8px;padding:10px 0 4px}
+#cairn-ade-stacks .cc-chat .lf-pager label{display:flex;align-items:center;gap:6px;margin-right:auto}
+#cairn-ade-stacks .cc-chat .lf-pager input{font:inherit;color:var(--ca-ink);background:var(--ca-surface);border:1px solid var(--ca-line);border-radius:4px;padding:5px;color-scheme:dark;min-width:0}
+#cairn-ade-stacks .cc-chat .lf-pager button,#cairn-ade-stacks .cc-team>button,#cairn-ade-stacks .cc-seat>button{font:12px/1.5 Arial,sans-serif;color:var(--ca-ink);border:1px solid var(--ca-line);border-radius:5px;background:transparent;padding:7px 10px;min-height:34px;cursor:pointer}
+#cairn-ade-stacks .cc-read-details{font:12px/1.6 Arial,sans-serif;color:var(--ca-muted);margin:0 0 8px}
+#cairn-ade-stacks .cc-read-details>summary{padding:5px 0;cursor:pointer}
+#cairn-ade-stacks .cc-read-details[data-problem=true]>summary{color:#efc2a2}
+#cairn-ade-stacks .cc-read-details .lf-status{padding:4px 0 8px;border:0}
+#cairn-ade-stacks .cc-requests{margin:0 0 8px;padding:10px 0;border-bottom:1px solid var(--ca-line);font:13px/1.6 Arial,sans-serif}
+#cairn-ade-stacks .cc-requests>summary{font-size:14px;padding:0;cursor:pointer}
+#cairn-ade-stacks .cc-requests p,#cairn-ade-stacks .cc-team>p,#cairn-ade-stacks .cc-work>p{font:14px/1.6 Arial,sans-serif}
+#cairn-ade-stacks .cc-message{scroll-margin:24px}
+#cairn-ade-stacks .cc-message .lf-speaker{flex-wrap:wrap;gap:8px 12px}
+#cairn-ade-stacks .cc-message .lf-author{gap:10px}
+#cairn-ade-stacks .cc-message .lf-name{color:var(--member-color)}
+#cairn-ade-stacks .cc-message .lf-speaker time{font-size:11px}
+#cairn-ade-stacks .cc-message .lf-body{font-size:16px;line-height:1.75}
+#cairn-ade-stacks .cc-message .lf-body p:last-child{margin-bottom:0}
+#cairn-ade-stacks .cc-message[data-attribution=reported] .lf-author .ca-portrait{border:1px solid var(--member-color)}
+#cairn-ade-stacks .cc-handoff{font:11px/1.4 Arial,sans-serif;color:var(--ca-muted);border:1px solid var(--ca-line);border-radius:4px;padding:2px 6px}
+#cairn-ade-stacks .cc-attribution-note{font:12px/1.6 Arial,sans-serif;color:var(--ca-muted);margin:0 0 8px}
+#cairn-ade-stacks .cc-warning{padding:10px;border:1px solid #c89468;border-radius:7px;font:13px/1.6 Arial,sans-serif}
+#cairn-ade-stacks .cc-status-line{font:13px/1.6 Arial,sans-serif;margin:6px 0 12px;color:var(--ca-muted)}
+#cairn-ade-stacks .cc-facts{display:grid;gap:10px;font:13px/1.6 Arial,sans-serif}
+#cairn-ade-stacks .cc-facts div{display:grid;grid-template-columns:150px minmax(0,1fr);gap:14px}
+#cairn-ade-stacks .cc-facts dt{font-size:12px;color:var(--ca-muted)}
+#cairn-ade-stacks .cc-facts dd{margin:0;overflow-wrap:anywhere}
+#cairn-ade-stacks .cc-request,#cairn-ade-stacks .cc-seat{padding:14px 0;border-top:1px solid var(--ca-line)}
+#cairn-ade-stacks .cc-seat summary{display:flex;align-items:center;gap:12px;cursor:pointer;padding:6px 0}
+#cairn-ade-stacks .cc-seat summary:after{content:'+';margin-left:auto;color:var(--ca-muted)}
+#cairn-ade-stacks .cc-seat[open] summary:after{content:'−'}
+#cairn-ade-stacks .cc-seat summary .ca-portrait{width:40px;height:40px;flex:none;border:1px solid var(--member-color);border-radius:50%;padding:3px}
+#cairn-ade-stacks .cc-seat summary strong{color:var(--member-color);font:600 15px/1.6 Arial,sans-serif}
+#cairn-ade-stacks .cc-seat small{display:block;color:var(--ca-muted);font:12px/1.6 Arial,sans-serif}
+#cairn-ade-stacks .cc-work-row{display:flex;flex-direction:column;gap:8px;text-align:left;width:100%;font:inherit;color:inherit;border:0;border-bottom:1px solid var(--ca-line);background:transparent;padding:18px 4px;cursor:pointer}
+#cairn-ade-stacks .cc-work-row small{color:var(--ca-muted)}
+#cairn-ade-stacks .cc-chat pre,#cairn-ade-stacks .cc-team pre,#cairn-ade-stacks .cc-requests pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:460px;overflow:auto}
+#cairn-ade-stacks .cc-chat :focus-visible,#cairn-ade-stacks .cc-team :focus-visible,#cairn-ade-stacks .cc-work :focus-visible{outline:2px solid var(--ca-moss);outline-offset:4px}
+@media(max-width:650px){
+ #cairn-ade-stacks .cc-summary{gap:6px;padding:10px 0;align-items:flex-start;flex-direction:column}
+ #cairn-ade-stacks .cc-facts div{grid-template-columns:1fr;gap:3px}
+ #cairn-ade-stacks .cc-chat .lf-pager{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:stretch;gap:8px}
+ #cairn-ade-stacks .cc-chat .lf-pager label{grid-column:1/-1;margin:0}
+ #cairn-ade-stacks .cc-chat .lf-pager button{min-height:40px}
+ #cairn-ade-stacks .cc-message .lf-body{font-size:15px}
+ #cairn-ade-stacks .cc-message[data-continuation=true] .lf-speaker{margin-left:0}
+ #cairn-ade-stacks .cc-message .lf-speaker{gap:6px 10px}
+ #cairn-ade-stacks .cc-message .lf-speaker time{font-size:10px}
+}
+
+/* Both real conversation cards use the same compact portrait row. */
+#cairn-ade-stacks .cc-sidebar-portraits .ca-portrait{border-color:var(--member-color,var(--ca-line))}
+#cairn-ade-stacks .lr-sidebar-members{display:flex;align-items:center;gap:5px;padding:0 14px 10px}
+#cairn-ade-stacks .lr-sidebar-members button{display:flex;padding:0;min-height:30px;border:0;background:none}
+#cairn-ade-stacks .lr-sidebar-members .ca-portrait{width:28px;height:28px;border:1px solid var(--ca-line);border-radius:50%;padding:2px}
+#cairn-ade-stacks .cc-portrait-name{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}

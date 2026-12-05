@@ -48,6 +48,13 @@ TIER_WEAK   = 0.62     # floor — below this, no edge at all
 # community detection runs over edges that carry real signal; weak semantic
 # edges are lenses for the eye, not structure for the algorithm
 COMMUNITY_EDGE_TIERS = ("strong", "medium")
+
+# Breathing gap between adjacent galaxies on the hub ring: ring radius = the
+# tightest radius at which neighbours' full extents don't cross, times this.
+# 1.08 let halos all but touch (owner 2026-07-07: "maybe we haven't fixed the
+# space between them"); 001e7f5d42f6 set the interim buffer at 1.15-1.25.
+# The persisted ring only ever grows, so a bump lands on the next rebuild.
+GALAXY_RING_GAP = 1.2
 MIN_COMMUNITY_SIZE   = 4
 MAX_LP_ITERATIONS    = 12
 
@@ -723,7 +730,7 @@ def compute_atlas(vault: Optional[Vault] = None) -> int:
         rads = [laid[k][1] for k in gkeys]
         half = math.sin(math.pi / len(gkeys)) or 1.0
         need = max((rads[i] + rads[(i + 1) % len(gkeys)]) / (2 * half) for i in range(len(gkeys)))
-        ringR = need * 1.08   # a small breathing gap so halos don't quite touch
+        ringR = need * GALAXY_RING_GAP   # breathing gap so halos never touch
         if stable:
             # lock the galaxy ring once — otherwise growing ONE galaxy translates
             # every galaxy's center (the 2nd half of the re-scramble: ringR is

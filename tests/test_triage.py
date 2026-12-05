@@ -299,14 +299,14 @@ def test_identity_uses_top_level_keys_and_is_override_exempt(home, vault):
     returns the label and misses the key, and that miss filed 72 memories of identity
     noise as project work at high band. Identity never passes the evidence override."""
     (home / ".cairn" / "accounts.json").write_text(
-        json.dumps({"slapperme": {"label": "Slappered me", "maker": "Claude"}}),
+        json.dumps({"fixture-claude": {"label": "Fixture Claude", "maker": "Claude"}}),
         encoding="utf-8")
     _seed_projects(home)
     triage = _reload(home)
     # Heavy decision mass + entity cotags: an override-eligible family, if it were eligible.
-    _n(vault, ["slapperme", "entity:acme", "entity:beta"], kind="decision", n=9)
+    _n(vault, ["fixture-claude", "entity:acme", "entity:beta"], kind="decision", n=9)
 
-    card = _card(triage.triage_data(vault), "slapperme")
+    card = _card(triage.triage_data(vault), "fixture-claude")
     assert card["stage"] == 1
     assert card["gate"] == "S1.1"
     assert card["band"] == "high"

@@ -1,0 +1,550 @@
+/* Cairn living workspace (M2C): one full-page app. The page never scrolls; only the
+   room list, the chat stream and the Inspector scroll inside their own columns. */
+html,body{height:100%;margin:0!important;padding:0!important;overflow:hidden;background:#16140e}
+#cairn-ade-stacks{height:100vh;height:100dvh;font-size:14px;line-height:1.55;--ca-muted:light-dark(#65563f,#a7a08e);background:var(--ca-paper);overflow:hidden}
+#cairn-ade-stacks #ca-app{height:100%}
+#cairn-ade-stacks .m2-shell{display:grid;grid-template-columns:296px minmax(0,1fr);height:100%;background:var(--ca-paper);position:relative}
+#cairn-ade-stacks .m2-shell[data-drawer=open]{grid-template-columns:296px minmax(0,1fr) 340px}
+#cairn-ade-stacks .m2-shell [hidden]{display:none!important}
+#cairn-ade-stacks .m2-shell button{cursor:pointer;font:inherit;color:inherit}
+#cairn-ade-stacks .m2-shell h2,#cairn-ade-stacks .m2-shell h3,#cairn-ade-stacks .m2-shell p{margin:0}
+#cairn-ade-stacks .m2-shell :focus-visible{outline:2px solid var(--ca-moss);outline-offset:2px}
+#cairn-ade-stacks .m2-shell svg{flex:none}
+
+/* Shared controls */
+#cairn-ade-stacks .m2-quiet{display:inline-flex;align-items:center;gap:8px;border:1px solid transparent;border-radius:7px;background:transparent;padding:6px 10px;color:var(--ca-muted);font-size:13px;text-align:left}
+#cairn-ade-stacks .m2-quiet:not(:disabled):hover{background:var(--ca-surface);color:var(--ca-ink);filter:none}
+#cairn-ade-stacks .m2-icon{display:inline-grid;place-items:center;width:34px;height:34px;border:1px solid transparent;border-radius:8px;background:transparent;color:var(--ca-muted);padding:0;flex:none;cursor:pointer}
+#cairn-ade-stacks .m2-icon:hover{background:var(--ca-surface);color:var(--ca-ink)}
+#cairn-ade-stacks .m2-icon[aria-expanded=true]{background:var(--ca-moss-fill);color:var(--ca-moss)}
+#cairn-ade-stacks .m2-link{border:0;background:none;padding:0;color:var(--ca-muted);font-size:12px;text-decoration:underline;text-decoration-color:var(--ca-line);text-underline-offset:3px}
+#cairn-ade-stacks .m2-link:hover{color:var(--ca-moss)}
+#cairn-ade-stacks .m2-primary{border:1px solid var(--ca-moss);border-radius:8px;background:var(--ca-moss);color:var(--ca-paper);font-weight:600;padding:8px 18px}
+#cairn-ade-stacks .m2-chip{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--ca-muted);white-space:nowrap}
+#cairn-ade-stacks .m2-chip i,#cairn-ade-stacks .m2-member small i{width:7px;height:7px;border-radius:50%;background:var(--ca-muted);flex:none;display:inline-block}
+#cairn-ade-stacks [data-tone=ok] i{background:var(--ca-moss)}
+#cairn-ade-stacks [data-tone=busy] i{background:var(--ca-gold)}
+#cairn-ade-stacks [data-tone=warn] i{background:var(--ca-red)}
+#cairn-ade-stacks [data-tone=off] i{background:transparent;box-shadow:inset 0 0 0 1.5px var(--ca-muted)}
+#cairn-ade-stacks .m2-state{font-size:12px;font-weight:400;color:var(--ca-muted)}
+#cairn-ade-stacks .m2-id{font:11px/1.5 CairnMono,Consolas,monospace;color:var(--ca-muted);overflow-wrap:anywhere}
+#cairn-ade-stacks .m2-pills{display:flex;flex-wrap:wrap;gap:6px}
+#cairn-ade-stacks .m2-pills button{border:1px solid var(--ca-line);border-radius:999px;background:transparent;padding:5px 13px;font-size:13px}
+#cairn-ade-stacks .m2-pills button[aria-pressed=true]{background:var(--ca-moss-fill);border-color:var(--ca-moss);color:var(--ca-moss)}
+
+/* Stones */
+#cairn-ade-stacks .m2-shell .ca-portrait{width:30px;height:30px;display:inline-grid;place-items:center;flex:none}
+#cairn-ade-stacks .m2-shell .ca-stack{width:26px;min-width:26px}
+#cairn-ade-stacks .m2-shell .ca-stack-large{width:64px;min-width:64px}
+
+/* Sidebar */
+#cairn-ade-stacks .m2-sidebar{background:var(--ca-rail);border-right:1px solid var(--ca-line);display:flex;flex-direction:column;gap:6px;padding:16px 12px 12px;min-height:0;min-width:0;overflow-y:auto;scrollbar-width:thin}
+/* Brand: Garden's own mark and wordmark, bone on Dusk and ink on Dawn, with Garden's mono label below. */
+#cairn-ade-stacks .m2-brand{display:flex;align-items:center;gap:10px;padding:2px 6px 12px}
+#cairn-ade-stacks .m2-mark img{display:block;width:34px;height:38px;object-fit:contain;opacity:.96}
+#cairn-ade-stacks .m2-brand-text{display:flex;flex-direction:column;gap:3px;min-width:0}
+#cairn-ade-stacks .m2-word img{display:block;height:30px;width:auto;opacity:.96;margin-left:-2px}
+#cairn-ade-stacks .m2-brand-label{font:10.5px/1.2 ui-monospace,'SF Mono',Menlo,Consolas,monospace;letter-spacing:.22em;text-transform:uppercase;color:var(--ca-moss);white-space:nowrap}
+#cairn-ade-stacks .m2-brand [data-ink=ink],#cairn-ade-stacks[data-theme=dawn] .m2-brand [data-ink=bone]{display:none}
+#cairn-ade-stacks[data-theme=dawn] .m2-brand [data-ink=ink]{display:block}
+#cairn-ade-stacks .m2-new{display:flex;align-items:center;gap:8px;border:1px solid var(--ca-line);border-radius:8px;background:var(--ca-surface);padding:8px 12px;font-size:13px}
+#cairn-ade-stacks .m2-label{font:10px/1.5 CairnMono,Consolas,monospace;letter-spacing:1.2px;text-transform:uppercase;color:var(--ca-muted);padding:12px 8px 2px}
+#cairn-ade-stacks .m2-rooms{display:grid;gap:2px;align-content:start;overflow-y:auto;flex:1 1 0;min-height:72px;scrollbar-width:thin}
+#cairn-ade-stacks .m2-rooms button{display:flex;align-items:center;gap:11px;border:1px solid transparent;border-radius:8px;background:transparent;padding:7px 9px;text-align:left;min-width:0}
+#cairn-ade-stacks .m2-rooms button:hover{background:var(--ca-surface)}
+#cairn-ade-stacks .m2-rooms button[aria-current=page]{background:var(--ca-surface);border-color:var(--ca-line)}
+#cairn-ade-stacks .m2-rooms button>span:last-child,#cairn-ade-stacks .m2-member>span{display:grid;min-width:0;flex:1}
+#cairn-ade-stacks .m2-rooms strong,#cairn-ade-stacks .m2-member strong{font-weight:600;font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#cairn-ade-stacks .m2-rooms small,#cairn-ade-stacks .m2-member small{font-size:11.5px;color:var(--ca-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* Stage 1: archived chats sit in a folder under CHATS, collapsed by default; its rows look like the active ones. */
+#cairn-ade-stacks .m2-archived{flex:0 0 auto;max-height:40%;display:flex;flex-direction:column;min-height:0}
+#cairn-ade-stacks .m2-archived[hidden]{display:none}
+#cairn-ade-stacks .m2-archived>summary{font:10px/1.5 CairnMono,Consolas,monospace;letter-spacing:1.2px;text-transform:uppercase;color:var(--ca-muted);padding:8px 8px 2px;cursor:pointer;list-style:none;display:flex;align-items:center;gap:6px}
+#cairn-ade-stacks .m2-archived>summary::-webkit-details-marker{display:none}
+#cairn-ade-stacks .m2-archived>summary::before{content:'▸';font-size:10px}
+#cairn-ade-stacks .m2-archived[open]>summary::before{content:'▾'}
+#cairn-ade-stacks .m2-archived>summary:focus-visible{outline:2px solid var(--ca-ink);outline-offset:1px;border-radius:4px}
+#cairn-ade-stacks .m2-archived-rooms{display:grid;gap:2px;align-content:start;overflow-y:auto;min-height:0;scrollbar-width:thin}
+#cairn-ade-stacks .m2-archived-rooms button{display:flex;align-items:center;gap:11px;border:1px solid transparent;border-radius:8px;background:transparent;padding:7px 9px;text-align:left;min-width:0}
+#cairn-ade-stacks .m2-archived-rooms button:hover{background:var(--ca-surface)}
+#cairn-ade-stacks .m2-archived-rooms button[aria-current=page]{background:var(--ca-surface);border-color:var(--ca-line)}
+#cairn-ade-stacks .m2-archived-rooms button>span:last-child{display:grid;min-width:0;flex:1}
+#cairn-ade-stacks .m2-archived-rooms strong{font-weight:600;font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#cairn-ade-stacks .m2-archived-rooms small{font-size:11.5px;color:var(--ca-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#cairn-ade-stacks .m2-cli-hint{max-width:460px;font-size:12.5px;color:var(--ca-muted);margin:0}
+#cairn-ade-stacks .m2-empty .m2-linkinstead{height:auto;padding:4px 12px}
+#cairn-ade-stacks .m2-members{display:grid;gap:2px}
+#cairn-ade-stacks .m2-member{display:flex;align-items:center;gap:11px;border:1px solid transparent;border-radius:8px;background:transparent;padding:6px 9px;text-align:left;min-width:0}
+#cairn-ade-stacks .m2-member:hover{background:var(--ca-surface)}
+#cairn-ade-stacks .m2-member small{display:flex;align-items:center;gap:6px}
+#cairn-ade-stacks .m2-member strong{display:flex;align-items:baseline;flex-wrap:wrap;gap:2px 8px;white-space:normal;overflow:visible;min-width:0}
+/* Stage 2: the name keeps its ellipsis; the role and the Can edit badge wrap below it instead of clipping. */
+#cairn-ade-stacks .m2-member strong>span{min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#cairn-ade-stacks .m2-member strong .m2-edit-badge{margin-left:0;flex:none}
+#cairn-ade-stacks .m2-member em{font:10px/1.4 CairnMono,Consolas,monospace;font-style:normal;text-transform:uppercase;letter-spacing:.8px;color:var(--ca-muted)}
+#cairn-ade-stacks .m2-member[data-tone=off] .ca-portrait{opacity:.55}
+#cairn-ade-stacks .m2-foot{display:grid;gap:2px;border-top:1px solid var(--ca-line);padding-top:8px;margin-top:8px}
+#cairn-ade-stacks .m2-host{display:grid;gap:2px}
+#cairn-ade-stacks .m2-host p{font-size:12.5px;padding:6px 10px}
+#cairn-ade-stacks .m2-host .m2-pills{padding:0 10px 4px}
+#cairn-ade-stacks .m2-host .m2-pop-note{color:var(--ca-muted);line-height:1.4}
+
+/* Main column */
+#cairn-ade-stacks .m2-main{display:flex;flex-direction:column;min-width:0;min-height:0;height:100%;overflow:hidden}
+#cairn-ade-stacks .m2-top{display:flex;align-items:center;gap:12px;padding:10px 20px;border-bottom:1px solid var(--ca-line);flex:none;min-height:60px}
+#cairn-ade-stacks .m2-top-title{display:grid;gap:1px;min-width:0;flex:1}
+#cairn-ade-stacks .m2-title{font-size:21px;line-height:1.2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#cairn-ade-stacks .m2-readiness{display:flex;gap:14px;overflow:hidden}
+#cairn-ade-stacks .m2-room-actions{display:flex;gap:2px}
+#cairn-ade-stacks .m2-nav{display:none}
+#cairn-ade-stacks .m2-banner{flex:none;margin:10px 20px 0;border-left:3px solid var(--ca-red);border-radius:0 6px 6px 0;background:var(--ca-surface);padding:9px 13px;font-size:13px}
+#cairn-ade-stacks .m2-history-controls{flex:none;display:flex;flex-wrap:wrap;justify-content:center;gap:6px;padding:6px 20px 0}
+#cairn-ade-stacks .m2-history,#cairn-ade-stacks .m2-ways{flex:1 1 0;min-height:0;max-height:none;overflow-y:auto;scrollbar-gutter:stable;scrollbar-width:thin;outline-offset:-2px}
+#cairn-ade-stacks .m2-stream{max-width:880px;margin:0 auto;padding:22px 28px 10px;display:flex;flex-direction:column;gap:26px;min-height:100%}
+#cairn-ade-stacks .m2-empty{margin:auto;display:grid;justify-items:center;gap:8px;text-align:center;color:var(--ca-muted);padding:40px 0}
+#cairn-ade-stacks .m2-empty h3{font-size:18px;color:var(--ca-ink);margin-top:12px}
+#cairn-ade-stacks .m2-message{display:grid;gap:14px;padding:0;border:0}
+#cairn-ade-stacks .m2-you{display:grid;justify-items:end;gap:5px}
+#cairn-ade-stacks .m2-bubble{max-width:min(78%,640px);background:var(--ca-moss-fill);border:1px solid var(--ca-line);border-radius:14px 14px 4px 14px;padding:10px 15px}
+#cairn-ade-stacks .m2-body,#cairn-ade-stacks .m2-context blockquote{white-space:pre-wrap;overflow-wrap:anywhere}
+#cairn-ade-stacks .m2-meta{display:flex;flex-wrap:wrap;align-items:center;gap:8px;font-size:12px;color:var(--ca-muted)}
+#cairn-ade-stacks .m2-meta strong{font-weight:600;color:var(--ca-ink)}
+#cairn-ade-stacks .m2-pictures,#cairn-ade-stacks .m2-images{display:flex;flex-wrap:wrap;gap:8px}
+#cairn-ade-stacks .m2-pictures{margin-top:8px}
+#cairn-ade-stacks .m2-shell figure{margin:0;position:relative;font-size:11px;color:var(--ca-muted);max-width:160px;overflow-wrap:anywhere}
+#cairn-ade-stacks .m2-shell figure img{display:block;max-width:160px;max-height:120px;object-fit:contain;border-radius:8px;border:1px solid var(--ca-line)}
+#cairn-ade-stacks .m2-reply{display:flex;align-items:flex-start;gap:12px;max-width:min(88%,720px);padding:0;border:0;margin:0}
+#cairn-ade-stacks .m2-stone{border:0;background:none;padding:0;margin-top:1px;flex:none}
+#cairn-ade-stacks .m2-stone .ca-portrait{width:36px;height:36px}
+#cairn-ade-stacks .m2-reply-body{display:grid;gap:6px;min-width:0}
+#cairn-ade-stacks .m2-reply-body h3{font-size:13.5px;font-weight:600;display:flex;flex-wrap:wrap;align-items:baseline;gap:8px}
+#cairn-ade-stacks .m2-details{justify-self:stretch;max-width:640px;margin-left:auto;display:grid;gap:6px;font-size:12px;color:var(--ca-muted);background:var(--ca-surface);border:1px solid var(--ca-line);border-radius:8px;padding:11px 13px}
+#cairn-ade-stacks .m2-context summary{cursor:pointer}
+#cairn-ade-stacks .m2-context dl{display:grid;grid-template-columns:120px minmax(0,1fr);gap:4px;margin:6px 0 0}
+#cairn-ade-stacks .m2-context dd{margin:0;overflow-wrap:anywhere}
+
+/* Composer: always at the bottom of the window */
+#cairn-ade-stacks .m2-composer{flex:none;width:100%;max-width:880px;margin:0 auto;padding:8px 28px 18px;display:grid;gap:8px}
+#cairn-ade-stacks .m2-box{border:1px solid var(--ca-line);border-radius:14px;background:var(--ca-raised);padding:10px 10px 8px 14px;display:grid;gap:6px}
+#cairn-ade-stacks .m2-box:focus-within{border-color:var(--ca-moss)}
+#cairn-ade-stacks .m2-main #am-text{width:100%;min-height:26px;max-height:36vh;border:0;background:transparent;color:var(--ca-ink);resize:none;padding:4px 0;outline:0;font:inherit;line-height:1.5;overflow-y:auto}
+#cairn-ade-stacks .m2-main #am-text::placeholder{color:var(--ca-muted)}
+#cairn-ade-stacks .m2-row{display:flex;align-items:center;gap:8px;min-width:0}
+#cairn-ade-stacks .m2-grow{flex:1}
+#cairn-ade-stacks .m2-recipients{border:0;padding:0;margin:0;display:flex;flex-wrap:wrap;gap:5px;min-width:0}
+#cairn-ade-stacks .m2-to{display:inline-flex;align-items:center;gap:7px;border:1px solid var(--ca-line);border-radius:999px;padding:3px 12px 3px 8px;font-size:12.5px;cursor:pointer;color:var(--ca-muted);min-height:32px}
+#cairn-ade-stacks .m2-to .ca-stack{width:18px;min-width:18px}
+#cairn-ade-stacks .m2-to:has(input:checked){background:var(--ca-moss-fill);border-color:var(--ca-moss);color:var(--ca-ink)}
+#cairn-ade-stacks .m2-to:has(input:focus-visible){outline:2px solid var(--ca-moss);outline-offset:2px}
+#cairn-ade-stacks .m2-to:has(input:disabled),#cairn-ade-stacks .m2-to[data-off=true]{opacity:.5;cursor:not-allowed}
+#cairn-ade-stacks .m2-to[data-off=true]{border-style:dashed}
+#cairn-ade-stacks .m2-file:focus-within{outline:2px solid var(--ca-moss);outline-offset:2px}
+#cairn-ade-stacks .m2-file[data-off=true]{opacity:.5;cursor:not-allowed}
+#cairn-ade-stacks .m2-send-button{display:inline-flex;align-items:center;gap:7px;border:1px solid var(--ca-moss);border-radius:999px;background:var(--ca-moss);color:var(--ca-paper);font-weight:600;padding:6px 14px 6px 17px;min-height:34px}
+#cairn-ade-stacks .m2-images figure button{position:absolute;top:4px;right:4px;width:24px;height:24px;background:var(--ca-paper);border-color:var(--ca-line);color:var(--ca-ink)}
+#cairn-ade-stacks .m2-composer .am-status{font-size:12px;color:var(--ca-muted);margin:0;padding:0 6px}
+
+/* Ways to work */
+#cairn-ade-stacks .m2-ways-inner{max-width:880px;margin:0 auto;padding:30px 28px;display:grid;gap:10px;justify-items:start}
+#cairn-ade-stacks .m2-ways-inner h2{font-size:28px}
+#cairn-ade-stacks .m2-lede{color:var(--ca-muted);margin-bottom:10px}
+#cairn-ade-stacks .m2-way-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;width:100%;margin-bottom:12px}
+#cairn-ade-stacks .m2-way{display:flex;align-items:center;gap:20px;border:1px solid var(--ca-line);border-radius:12px;background:var(--ca-surface);padding:18px 20px;min-height:132px}
+#cairn-ade-stacks .m2-way[data-current=true]{border-color:var(--ca-moss)}
+#cairn-ade-stacks .m2-way[data-off=true]{border-style:dashed;background:transparent}
+#cairn-ade-stacks .m2-way[data-off=true] .ca-stack{opacity:.6}
+#cairn-ade-stacks .m2-way>div{display:grid;gap:6px;justify-items:start}
+#cairn-ade-stacks .m2-way h3{font-size:16px}
+#cairn-ade-stacks .m2-way p{font-size:13px;color:var(--ca-muted)}
+#cairn-ade-stacks .m2-way .m2-quiet{border-color:var(--ca-line);color:var(--ca-ink);margin-top:4px}
+#cairn-ade-stacks .m2-shelf{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;width:100%}
+#cairn-ade-stacks .m2-shelf article{border:1px solid var(--ca-line);border-radius:10px;padding:12px 14px;display:grid;gap:4px;font-size:13px}
+
+/* Inspector drawer */
+#cairn-ade-stacks .m2-drawer{border-left:1px solid var(--ca-line);background:var(--ca-rail);display:flex;flex-direction:column;min-height:0;min-width:0}
+#cairn-ade-stacks .m2-drawer>header{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:12px 12px 12px 18px;border-bottom:1px solid var(--ca-line);min-height:60px;flex:none}
+#cairn-ade-stacks .m2-drawer h2{font-size:19px}
+#cairn-ade-stacks .m2-drawer-body{overflow-y:auto;padding:6px 18px 20px;display:grid;align-content:start;font-size:13px;scrollbar-width:thin}
+#cairn-ade-stacks .m2-drawer details{border-bottom:1px solid var(--ca-line);padding:11px 0}
+#cairn-ade-stacks .m2-drawer details>*+*{margin-top:8px}
+#cairn-ade-stacks .m2-drawer summary{cursor:pointer;font-weight:600;font-size:13px}
+#cairn-ade-stacks .m2-drawer p{color:var(--ca-muted);overflow-wrap:anywhere}
+#cairn-ade-stacks .m2-fact{display:grid;gap:2px}
+#cairn-ade-stacks .m2-fact strong{font-size:13px}
+#cairn-ade-stacks .m2-retained{display:grid;gap:8px;justify-items:start;border-bottom:1px solid var(--ca-line);padding:12px 0}
+#cairn-ade-stacks .m2-retained h3{font-size:14px}
+#cairn-ade-stacks .m2-retained .m2-body{color:var(--ca-ink)}
+
+/* Rock Editor */
+#cairn-ade-stacks .m2-sheet-layer{position:absolute;inset:0;z-index:40;background:var(--ca-shadow);backdrop-filter:blur(3px);display:grid;place-items:center;padding:16px;overflow:auto}
+#cairn-ade-stacks .m2-sheet{width:min(520px,100%);max-height:100%;display:flex;flex-direction:column;background:var(--ca-surface);border:1px solid var(--ca-line);border-radius:14px;box-shadow:0 18px 60px var(--ca-shadow)}
+#cairn-ade-stacks .m2-sheet>header{display:flex;align-items:center;gap:16px;padding:18px 16px 14px 22px;border-bottom:1px solid var(--ca-line)}
+#cairn-ade-stacks .m2-sheet>header>div{flex:1;min-width:0;display:grid;gap:2px}
+#cairn-ade-stacks .m2-sheet h2{font-size:24px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#cairn-ade-stacks .m2-sheet-preview .ca-portrait{width:68px;height:68px}
+#cairn-ade-stacks .m2-sheet-body{overflow-y:auto;padding:16px 22px;display:grid;gap:18px}
+#cairn-ade-stacks .m2-sheet-body section{display:grid;gap:9px}
+#cairn-ade-stacks .m2-sheet h3{font-size:13px;font-weight:600;display:flex;align-items:center;gap:9px}
+#cairn-ade-stacks .m2-sheet h3 b{display:inline-grid;place-items:center;width:20px;height:20px;border-radius:50%;background:var(--ca-moss-fill);color:var(--ca-moss);font:11px/1 CairnMono,Consolas,monospace}
+#cairn-ade-stacks .m2-rocks{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:6px}
+#cairn-ade-stacks .m2-rocks button{display:grid;justify-items:center;gap:3px;border:1px solid var(--ca-line);border-radius:10px;background:var(--ca-paper);padding:9px 2px 6px;min-width:0}
+#cairn-ade-stacks .m2-rocks button[aria-pressed=true]{border-color:var(--ca-moss);box-shadow:0 0 0 1px var(--ca-moss)}
+#cairn-ade-stacks .m2-rocks .ca-portrait{width:44px;height:44px}
+#cairn-ade-stacks .m2-rocks small{font-size:11px;color:var(--ca-muted)}
+#cairn-ade-stacks .m2-colors{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+#cairn-ade-stacks .m2-colors input[type=color]{width:46px;height:36px;padding:2px;border:1px solid var(--ca-line);border-radius:8px;background:var(--ca-paper);cursor:pointer}
+#cairn-ade-stacks .m2-sheet input[type=text]{border:1px solid var(--ca-line);border-radius:8px;background:var(--ca-paper);color:var(--ca-ink);padding:7px 11px;min-width:0}
+#cairn-ade-stacks .m2-sheet #m2-hex{width:104px;font:13px/1.4 CairnMono,Consolas,monospace}
+#cairn-ade-stacks .m2-swatches{display:flex;gap:7px}
+#cairn-ade-stacks .m2-swatches button{width:24px;height:24px;border-radius:50%;border:1px solid var(--ca-line);padding:0}
+#cairn-ade-stacks .m2-swatches button[aria-pressed=true]{box-shadow:0 0 0 2px var(--ca-surface),0 0 0 4px var(--ca-moss)}
+#cairn-ade-stacks .m2-sheet-error{border-left:3px solid var(--ca-red);padding:6px 10px;font-size:13px}
+#cairn-ade-stacks .m2-sheet>footer{display:flex;justify-content:flex-end;gap:8px;padding:12px 22px 16px;border-top:1px solid var(--ca-line)}
+
+/* Narrow windows: the sidebar slides over, the Inspector covers the chat. */
+#cairn-ade-stacks .m2-scrim{position:absolute;inset:0;z-index:20;background:var(--ca-shadow)}
+@media(max-width:1100px){#cairn-ade-stacks .m2-shell[data-drawer=open]{grid-template-columns:296px minmax(0,1fr)}#cairn-ade-stacks .m2-drawer{position:absolute;top:0;right:0;bottom:0;width:min(340px,100%);z-index:30;box-shadow:-12px 0 40px var(--ca-shadow)}}
+@media(max-width:820px){
+#cairn-ade-stacks .m2-shell,#cairn-ade-stacks .m2-shell[data-drawer=open]{grid-template-columns:minmax(0,1fr)}
+#cairn-ade-stacks .m2-sidebar{position:absolute;top:0;left:0;bottom:0;width:min(296px,86%);z-index:30;transform:translateX(-102%);box-shadow:12px 0 40px var(--ca-shadow)}
+#cairn-ade-stacks .m2-shell[data-nav=open] .m2-sidebar{transform:none}
+#cairn-ade-stacks .m2-nav{display:inline-grid}
+#cairn-ade-stacks .m2-top{padding:8px 10px;gap:8px}
+#cairn-ade-stacks .m2-room-actions{display:none}
+#cairn-ade-stacks .m2-readiness{gap:10px}
+#cairn-ade-stacks .m2-stream{padding:16px 14px 8px}
+#cairn-ade-stacks .m2-composer{padding:6px 10px 10px}
+#cairn-ade-stacks .m2-bubble{max-width:90%}
+#cairn-ade-stacks .m2-reply{max-width:100%}
+#cairn-ade-stacks .m2-way-grid,#cairn-ade-stacks .m2-shelf{grid-template-columns:minmax(0,1fr)}
+#cairn-ade-stacks .m2-ways-inner{padding:20px 14px}
+#cairn-ade-stacks .m2-rocks{grid-template-columns:repeat(3,minmax(0,1fr))}
+#cairn-ade-stacks .m2-to[data-off=true]{display:none}
+}
+@media(min-width:821px){#cairn-ade-stacks .m2-scrim{display:none!important}}
+#cairn-ade-stacks .m2-shell strong{font-weight:600}
+#cairn-ade-stacks .m2-shell h3{font-weight:600}
+
+/* ---- Phase 1B: per-chat teammates, My teammates, New chat, Context ---- */
+#cairn-ade-stacks .m2-bordered{border-color:var(--ca-line);color:var(--ca-ink)}
+#cairn-ade-stacks .m2-shell button:disabled{opacity:.5;cursor:not-allowed}
+#cairn-ade-stacks .m2-member[data-tone=off] .ca-portrait{opacity:1}
+#cairn-ade-stacks .m2-add{margin:2px 0 0 3px;font-size:12.5px}
+#cairn-ade-stacks .m2-team{flex:1 1 0;min-height:0;overflow-y:auto;scrollbar-gutter:stable;scrollbar-width:thin}
+#cairn-ade-stacks .m2-readiness{flex-wrap:wrap;row-gap:0;max-height:20px}
+#cairn-ade-stacks .m2-to{user-select:none}
+#cairn-ade-stacks .m2-to small{color:var(--ca-muted);font-size:11.5px}
+#cairn-ade-stacks .m2-recipients .m2-to[data-waiting=true]:has(input){opacity:1;cursor:help;border-style:dashed;color:var(--ca-ink)}
+#cairn-ade-stacks .m2-context-button{font-size:12.5px;padding:5px 10px;white-space:nowrap}
+#cairn-ade-stacks .m2-context-button[data-custom=true],#cairn-ade-stacks .m2-context-button[aria-expanded=true]{color:var(--ca-moss)}
+
+/* Ways to work and My teammates */
+#cairn-ade-stacks .m2-solo-row{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px}
+#cairn-ade-stacks .m2-solo{display:inline-flex;align-items:center;gap:7px;border:1px solid var(--ca-line);border-radius:999px;background:transparent;padding:3px 12px 3px 5px;font-size:12.5px}
+#cairn-ade-stacks .m2-solo .ca-portrait{width:24px;height:24px}
+#cairn-ade-stacks .m2-solo[aria-pressed=true]{border-color:var(--ca-moss);background:var(--ca-moss-fill)}
+#cairn-ade-stacks .m2-way .m2-chip{vertical-align:baseline}
+#cairn-ade-stacks .m2-way-plus{display:inline-grid;place-items:center;width:44px;height:44px;border:1px dashed var(--ca-line);border-radius:50%;color:var(--ca-muted);flex:none}
+#cairn-ade-stacks .m2-way>.m2-way-plus{width:64px;height:64px}
+#cairn-ade-stacks .m2-mate-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:12px;width:100%;margin-bottom:8px}
+#cairn-ade-stacks .m2-mate{display:grid;gap:10px;justify-items:start;align-content:space-between;border:1px solid var(--ca-line);border-radius:12px;background:var(--ca-surface);padding:14px 16px;min-height:118px}
+#cairn-ade-stacks .m2-mate-new{border-style:dashed;background:transparent}
+#cairn-ade-stacks .m2-mate-open{display:flex;align-items:center;gap:13px;border:0;background:none;padding:0;text-align:left;width:100%;min-width:0}
+#cairn-ade-stacks .m2-mate-open .ca-portrait{width:48px;height:48px}
+#cairn-ade-stacks .m2-mate-open>svg{width:48px;height:48px;padding:14px;border:1px dashed var(--ca-line);border-radius:50%;color:var(--ca-muted)}
+#cairn-ade-stacks .m2-mate-open>span,#cairn-ade-stacks .m2-pick button>span:last-child{display:grid;min-width:0;gap:1px}
+#cairn-ade-stacks .m2-mate strong,#cairn-ade-stacks .m2-pick strong{font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#cairn-ade-stacks .m2-mate small,#cairn-ade-stacks .m2-pick small{font-size:12px;color:var(--ca-muted)}
+
+/* Sheets */
+#cairn-ade-stacks .m2-sheet-wide{width:min(620px,100%)}
+#cairn-ade-stacks .m2-sheet-sub{font-size:12.5px;color:var(--ca-muted)}
+#cairn-ade-stacks .m2-sheet-preview .ca-stack-large{width:54px;min-width:54px}
+#cairn-ade-stacks .m2-sheet-body{gap:20px;scrollbar-width:thin}
+#cairn-ade-stacks .m2-colors .m2-swatches{margin-left:4px}
+#cairn-ade-stacks .m2-field{display:grid;gap:4px;font-size:12px;color:var(--ca-muted);min-width:0}
+#cairn-ade-stacks .m2-field>span{font:10.5px/1.5 CairnMono,Consolas,monospace;letter-spacing:.8px;text-transform:uppercase}
+#cairn-ade-stacks .m2-two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+#cairn-ade-stacks .m2-sheet textarea,#cairn-ade-stacks .m2-sheet select,#cairn-ade-stacks .m2-drawer input[type=text]{width:100%;border:1px solid var(--ca-line);border-radius:8px;background:var(--ca-paper);color:var(--ca-ink);padding:7px 11px;font:inherit;font-size:13.5px;min-width:0}
+#cairn-ade-stacks .m2-sheet textarea{resize:vertical;line-height:1.5;min-height:48px}
+#cairn-ade-stacks .m2-sheet input[type=text]{width:100%;font:inherit;font-size:13.5px}
+#cairn-ade-stacks .m2-sheet textarea::placeholder,#cairn-ade-stacks .m2-sheet input::placeholder,#cairn-ade-stacks .m2-drawer input::placeholder{color:var(--ca-muted);opacity:.75}
+#cairn-ade-stacks .m2-hint{font-size:12.5px;color:var(--ca-muted)}
+#cairn-ade-stacks .m2-paste{border:1px solid var(--ca-line);border-radius:8px;padding:8px 12px}
+#cairn-ade-stacks .m2-paste summary{cursor:pointer;font-size:13px;color:var(--ca-muted)}
+#cairn-ade-stacks .m2-paste[open]{display:grid;gap:8px;justify-items:start}
+#cairn-ade-stacks .m2-paste[open] summary{color:var(--ca-ink)}
+#cairn-ade-stacks .m2-sheet>footer{display:grid;gap:10px;justify-content:stretch}
+#cairn-ade-stacks .m2-sheet-actions{display:flex;align-items:center;gap:8px}
+#cairn-ade-stacks .m2-scope{border:0;padding:0;margin:0;display:flex;flex-wrap:wrap;gap:6px 18px;font-size:13px}
+#cairn-ade-stacks .m2-scope label{display:inline-flex;align-items:center;gap:7px;cursor:pointer}
+#cairn-ade-stacks .m2-shell input[type=radio]{accent-color:var(--ca-moss);margin:0}
+#cairn-ade-stacks .m2-pick{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+#cairn-ade-stacks .m2-pick button{display:flex;align-items:center;gap:11px;border:1px solid var(--ca-line);border-radius:10px;background:var(--ca-paper);padding:8px 11px;text-align:left;min-width:0}
+#cairn-ade-stacks .m2-pick .ca-portrait{width:36px;height:36px}
+#cairn-ade-stacks .m2-pick .m2-way-plus{width:36px;height:36px}
+#cairn-ade-stacks .m2-pick button[aria-pressed=true]{border-color:var(--ca-moss);box-shadow:0 0 0 1px var(--ca-moss);background:var(--ca-moss-fill)}
+#cairn-ade-stacks .m2-choice{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+#cairn-ade-stacks .m2-choice label{display:flex;align-items:flex-start;gap:10px;border:1px solid var(--ca-line);border-radius:10px;background:var(--ca-paper);padding:10px 12px;cursor:pointer}
+#cairn-ade-stacks .m2-choice label:has(input:checked){border-color:var(--ca-moss);box-shadow:0 0 0 1px var(--ca-moss)}
+#cairn-ade-stacks .m2-choice input{margin-top:4px}
+#cairn-ade-stacks .m2-choice span{display:grid;gap:1px}
+#cairn-ade-stacks .m2-choice strong{font-size:13.5px}
+#cairn-ade-stacks .m2-choice small{font-size:12px;color:var(--ca-muted)}
+#cairn-ade-stacks [data-m2-links]{display:grid;gap:8px}
+#cairn-ade-stacks [data-m2-engine-box]{display:grid;gap:10px}
+
+/* Context drawer */
+#cairn-ade-stacks .m2-context-body{gap:0}
+#cairn-ade-stacks .m2-context-body>section{display:grid;gap:8px;padding:14px 0;border-bottom:1px solid var(--ca-line)}
+#cairn-ade-stacks .m2-context-body h3{font-size:13.5px}
+#cairn-ade-stacks .m2-context-body>.m2-foot-note{padding:12px 0 0}
+#cairn-ade-stacks .m2-preview{border-bottom:0!important}
+#cairn-ade-stacks .m2-preview[open]{display:grid;gap:10px}
+#cairn-ade-stacks .m2-mode{display:flex;align-items:center;gap:8px;padding:12px 0;border-bottom:1px solid var(--ca-line);color:var(--ca-ink)!important;font-size:13px}
+#cairn-ade-stacks .m2-mode i{width:8px;height:8px;border-radius:50%;background:var(--ca-moss);flex:none}
+#cairn-ade-stacks .m2-mode[data-custom=true] i{background:var(--ca-gold)}
+#cairn-ade-stacks .m2-switch-row{display:flex;align-items:flex-start;justify-content:space-between;gap:14px}
+#cairn-ade-stacks .m2-switch-row>div{display:grid;gap:4px}
+#cairn-ade-stacks .m2-switch{width:40px;height:23px;border-radius:999px;border:1px solid var(--ca-line);background:var(--ca-paper);padding:2px;flex:none;display:flex;align-items:center}
+#cairn-ade-stacks .m2-switch i{width:17px;height:17px;border-radius:50%;background:var(--ca-muted);transition:transform .15s}
+#cairn-ade-stacks .m2-switch[aria-checked=true]{background:var(--ca-moss-fill);border-color:var(--ca-moss)}
+#cairn-ade-stacks .m2-switch[aria-checked=true] i{background:var(--ca-moss);transform:translateX(17px)}
+#cairn-ade-stacks .m2-drawer .m2-pills button{padding:4px 11px;font-size:12.5px}
+#cairn-ade-stacks .m2-preview-actions{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
+#cairn-ade-stacks .m2-receives{display:grid;gap:8px;border:1px solid var(--ca-line);border-radius:10px;background:var(--ca-surface);padding:11px 13px}
+#cairn-ade-stacks .m2-receives h4{margin:0;display:flex;align-items:center;gap:9px;font-size:13.5px;font-weight:600}
+#cairn-ade-stacks .m2-receives h4 .ca-portrait{width:26px;height:26px}
+#cairn-ade-stacks .m2-receives h4 small{font-weight:400;font-size:11.5px;color:var(--ca-muted)}
+#cairn-ade-stacks .m2-receives dl{margin:0;display:grid;gap:3px}
+#cairn-ade-stacks .m2-receives dt{font:10.5px/1.5 CairnMono,Consolas,monospace;letter-spacing:.8px;text-transform:uppercase;color:var(--ca-muted);margin-top:5px}
+#cairn-ade-stacks .m2-receives dd{margin:0;display:grid;gap:5px}
+#cairn-ade-stacks .m2-receives dd .m2-body{color:var(--ca-ink)}
+#cairn-ade-stacks .m2-receives details{border:0;padding:0}
+#cairn-ade-stacks .m2-receives summary{font-weight:400;font-size:12px;color:var(--ca-muted)}
+#cairn-ade-stacks .m2-pack{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;font:11.5px/1.55 CairnMono,Consolas,monospace;color:var(--ca-ink);background:var(--ca-paper);border:1px solid var(--ca-line);border-radius:8px;padding:9px 11px;max-height:220px;overflow:auto;scrollbar-width:thin}
+@media(max-width:820px){
+#cairn-ade-stacks .m2-two,#cairn-ade-stacks .m2-pick,#cairn-ade-stacks .m2-choice{grid-template-columns:minmax(0,1fr)}
+#cairn-ade-stacks .m2-context-button span{display:none}
+#cairn-ade-stacks .m2-to[data-off=true],#cairn-ade-stacks .m2-to[data-waiting=true]{display:inline-flex}
+#cairn-ade-stacks .m2-to[data-waiting=true] small{display:none}
+#cairn-ade-stacks .m2-readiness{max-height:none;flex-wrap:nowrap}
+}
+#cairn-ade-stacks .m2-readiness .m2-arm{height:20px;padding:0 8px;font-size:12px;line-height:18px;white-space:nowrap;flex:0 0 auto}
+#cairn-ade-stacks .m2-arm-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:8px}
+#cairn-ade-stacks .m2-arm-row .m2-hint{margin:0}
+#cairn-ade-stacks .m2-sheet input[type=text][data-m2-locked]{background:transparent;color:var(--ca-muted);border-style:dashed;cursor:default}
+#cairn-ade-stacks .m2-md{white-space:normal;display:grid;gap:8px;min-width:0;line-height:1.55}
+#cairn-ade-stacks .m2-md>*{margin:0}
+#cairn-ade-stacks .m2-md p{white-space:normal}
+#cairn-ade-stacks .m2-md .m2-md-h{font-weight:650;line-height:1.3;color:var(--ca-ink);margin-top:4px}
+#cairn-ade-stacks .m2-md h4{font-size:15px}
+#cairn-ade-stacks .m2-md h5{font-size:14px}
+#cairn-ade-stacks .m2-md h6{font-size:13px;text-transform:none;letter-spacing:0;color:var(--ca-muted)}
+#cairn-ade-stacks .m2-md ul,#cairn-ade-stacks .m2-md ol{padding-left:22px;display:grid;gap:3px}
+#cairn-ade-stacks .m2-md li::marker{color:var(--ca-muted)}
+#cairn-ade-stacks .m2-md blockquote{border-left:3px solid var(--ca-moss);padding:2px 0 2px 12px;color:var(--ca-muted);display:grid;gap:6px}
+#cairn-ade-stacks .m2-md hr{border:0;border-top:1px solid var(--ca-line);width:100%}
+#cairn-ade-stacks .m2-md a{color:var(--ca-moss);text-decoration:underline;text-underline-offset:2px;overflow-wrap:anywhere}
+#cairn-ade-stacks .m2-md a:focus-visible{outline:2px solid var(--ca-moss);outline-offset:2px;border-radius:2px}
+/* A link to a file on this PC: its name as quiet inline code. Never a link, never struck through. */
+#cairn-ade-stacks .m2-md code.m2-md-file{text-decoration:none;cursor:default}
+#cairn-ade-stacks .m2-md .m2-md-blocked{color:var(--ca-muted);text-decoration:line-through dotted;cursor:not-allowed}
+#cairn-ade-stacks .m2-md code{font-family:ui-monospace,SFMono-Regular,Consolas,"Liberation Mono",monospace;font-size:.88em}
+#cairn-ade-stacks .m2-md :not(pre)>code{background:var(--ca-surface);border:1px solid var(--ca-line);border-radius:4px;padding:1px 5px;overflow-wrap:anywhere}
+#cairn-ade-stacks .m2-md .m2-code{border:1px solid var(--ca-line);border-radius:8px;background:var(--ca-surface);overflow:hidden;min-width:0}
+#cairn-ade-stacks .m2-md .m2-code-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 6px 4px 12px;border-bottom:1px solid var(--ca-line);font-size:12px;color:var(--ca-muted)}
+#cairn-ade-stacks .m2-md .m2-code-copy{font:inherit;font-size:12px;color:var(--ca-ink);background:transparent;border:1px solid var(--ca-line);border-radius:6px;padding:2px 10px;cursor:pointer}
+#cairn-ade-stacks .m2-md .m2-code-copy:hover{border-color:var(--ca-moss)}
+#cairn-ade-stacks .m2-md .m2-code-copy[data-copied=true]{color:var(--ca-moss);border-color:var(--ca-moss)}
+#cairn-ade-stacks .m2-md pre{margin:0;padding:10px 12px;overflow:auto;white-space:pre;max-height:420px}
+#cairn-ade-stacks .m2-md pre code{font-size:12.5px;line-height:1.5}
+/* M2D: per-chat access, live turn activity, pictures from the project folder. */
+#cairn-ade-stacks .m2-access{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;border:0;margin:4px 0 0;padding:0;min-width:0}
+#cairn-ade-stacks .m2-access legend{font-size:12px;color:var(--ca-muted);padding:0;margin-bottom:6px}
+#cairn-ade-stacks .m2-access label{display:flex;align-items:flex-start;gap:10px;border:1px solid var(--ca-line);border-radius:10px;background:var(--ca-paper);padding:10px 12px;cursor:pointer}
+#cairn-ade-stacks .m2-access label:has(input:checked){border-color:var(--ca-moss);box-shadow:0 0 0 1px var(--ca-moss)}
+#cairn-ade-stacks .m2-access label:has(input[value=workspace_edit]:checked){border-color:var(--ca-gold);box-shadow:0 0 0 1px var(--ca-gold)}
+#cairn-ade-stacks .m2-access input{margin-top:4px;accent-color:var(--ca-moss)}
+#cairn-ade-stacks .m2-access input[value=workspace_edit]{accent-color:var(--ca-gold)}
+#cairn-ade-stacks .m2-access span{display:grid;gap:1px}
+#cairn-ade-stacks .m2-access strong{font-size:13.5px}
+#cairn-ade-stacks .m2-access small{font-size:12px;color:var(--ca-muted)}
+#cairn-ade-stacks .m2-access-warn{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 8px;margin:8px 0 0;padding:8px 10px;border:1px solid var(--ca-gold);border-left-width:3px;border-radius:8px;font-size:12.5px;line-height:1.5}
+#cairn-ade-stacks .m2-access-warn b,#cairn-ade-stacks .m2-edit-badge{font-size:10.5px;font-weight:600;letter-spacing:.4px;text-transform:uppercase;color:var(--ca-gold);border:1px solid var(--ca-gold);border-radius:4px;padding:0 5px;line-height:16px;white-space:nowrap}
+#cairn-ade-stacks .m2-edit-badge{display:inline-block;margin-left:6px;font-style:normal;vertical-align:1px}
+#cairn-ade-stacks .m2-activity{display:inline-flex;align-items:center;gap:6px;margin-left:8px;font-size:12px;font-weight:400;color:var(--ca-muted);vertical-align:1px}
+#cairn-ade-stacks .m2-activity i{width:7px;height:7px;border-radius:50%;background:var(--ca-gold);animation:m2-pulse 1.4s ease-in-out infinite}
+#cairn-ade-stacks .m2-activity[data-stage=approval]{color:var(--ca-ink)}
+#cairn-ade-stacks .m2-activity[data-stage=approval] i{background:var(--ca-red);animation:none}
+@keyframes m2-pulse{50%{opacity:.35}}
+@media (prefers-reduced-motion:reduce){#cairn-ade-stacks .m2-activity i{animation:none}}
+#cairn-ade-stacks .m2-md-imgref{font-size:12.5px;color:var(--ca-muted);border-bottom:1px dotted var(--ca-muted)}
+#cairn-ade-stacks .m2-md-imgref[data-shown=false]{text-decoration:line-through}
+#cairn-ade-stacks .m2-ws-pictures figure{max-width:min(100%,360px)}
+#cairn-ade-stacks .m2-ws-pictures figure img{max-width:min(100%,360px);max-height:280px;background:var(--ca-paper)}
+#cairn-ade-stacks .m2-ws-pictures figure[data-failed]{border:1px dashed var(--ca-line);border-radius:8px;padding:8px 10px}
+@media (max-width:640px){#cairn-ade-stacks .m2-access{grid-template-columns:1fr}}
+
+/* Hybrid: where messages go, CLI resume, plain error hints, Dawn contrast */
+#cairn-ade-stacks .m2-scope{display:inline-flex;align-items:center;gap:5px;min-width:0;max-width:100%;font:11px/1.4 CairnMono,Consolas,monospace;color:var(--ca-muted)}
+#cairn-ade-stacks .m2-scope>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+#cairn-ade-stacks .m2-scope b{font-weight:400;flex:none}
+#cairn-ade-stacks .m2-scope[data-linked=false] b::before{content:'· ';color:var(--ca-muted)}
+#cairn-ade-stacks .m2-scope[data-linked=true] b{border:1px solid var(--ca-moss);color:var(--ca-moss);border-radius:4px;padding:0 5px;letter-spacing:.6px;text-transform:uppercase;font-size:9.5px;line-height:1.5}
+#cairn-ade-stacks .m2-member .m2-scope{display:flex;margin-top:1px}
+#cairn-ade-stacks .m2-scope-line{display:flex;flex-wrap:wrap;gap:4px 14px;margin-top:3px;min-width:0}
+#cairn-ade-stacks .m2-scope-line:empty{display:none}
+#cairn-ade-stacks .m2-scope-line .m2-scope{max-width:340px}
+#cairn-ade-stacks .m2-resume{display:flex;align-items:center;gap:10px;flex-wrap:wrap;border:1px solid var(--ca-line);border-radius:8px;background:var(--ca-paper);padding:8px 10px;margin-top:8px}
+#cairn-ade-stacks .m2-resume>span{display:flex;flex-direction:column;gap:2px;flex:1;min-width:0}
+#cairn-ade-stacks .m2-resume strong{font-size:12px;font-weight:600}
+#cairn-ade-stacks .m2-resume code{font:12px/1.5 CairnMono,Consolas,monospace;overflow-wrap:anywhere;user-select:all}
+#cairn-ade-stacks .m2-resume button{flex:none}
+#cairn-ade-stacks .m2-slot-fact p{margin:2px 0}
+#cairn-ade-stacks .m2-empty-links{display:flex;align-items:center;gap:10px;flex-wrap:wrap;border:1px dashed var(--ca-line);border-radius:8px;padding:8px 10px;margin-top:8px}
+#cairn-ade-stacks .m2-empty-links p{flex:1;min-width:200px;margin:0;font-size:12.5px;color:var(--ca-muted)}
+#cairn-ade-stacks .m2-hybrid input:disabled+span{opacity:.55}
+#cairn-ade-stacks .m2-reply[data-error] .m2-state{color:var(--ca-red);font-style:normal}
+#cairn-ade-stacks .m2-reply[data-error] .m2-state::before{content:'';display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--ca-red);margin-right:6px;vertical-align:1px}
+#cairn-ade-stacks[data-theme=dawn]{--ca-muted:#4d3f2b}
+#cairn-ade-stacks[data-theme=dawn] ::placeholder{opacity:1}
+#cairn-ade-stacks .m2-drawer .m2-resume{flex-direction:column;align-items:stretch}
+#cairn-ade-stacks .m2-drawer .m2-resume button{align-self:flex-start}
+/* v3 shared teammate context in Details, and quiet per-turn controls. */
+#cairn-ade-stacks .m2-shared{display:grid;gap:6px;border-top:1px solid var(--ca-line);padding-top:8px}
+#cairn-ade-stacks .m2-shared-head{color:var(--ca-ink);font-size:12px}
+#cairn-ade-stacks .m2-shared section{display:grid;gap:4px}
+#cairn-ade-stacks .m2-shared section>strong{color:var(--ca-ink);font-weight:600}
+#cairn-ade-stacks .m2-shared blockquote{margin:0;padding:6px 9px;border-left:2px solid var(--ca-line);max-height:180px;overflow:auto;color:var(--ca-ink)}
+#cairn-ade-stacks .m2-shared p{margin:0}
+#cairn-ade-stacks .m2-turn{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:6px}
+#cairn-ade-stacks .m2-reply .m2-turn .m2-turn-btn{font-size:12px;padding:3px 10px;border:1px solid var(--ca-line);border-radius:999px;color:var(--ca-muted)}
+#cairn-ade-stacks .m2-turn-btn:hover:not(:disabled),#cairn-ade-stacks .m2-turn-btn:focus-visible{color:var(--ca-ink);border-color:var(--ca-muted)}
+#cairn-ade-stacks .m2-turn-btn:disabled{opacity:.6;cursor:progress}
+#cairn-ade-stacks .m2-turn-error{font-size:12px;color:var(--ca-red);overflow-wrap:anywhere}
+/* Baton collaboration (owner ruling 2b134f24e012, Phase A): Collaborate pill, @ picker, hop bar with Continue/Stop, quiet handoff rows, Pass to teammate. */
+#cairn-ade-stacks .m2-collab{display:inline-flex;align-items:center;gap:7px;border:1px solid var(--ca-line);border-radius:999px;background:transparent;padding:3px 12px 3px 10px;min-height:32px;font-size:12.5px;color:var(--ca-muted);white-space:nowrap;cursor:pointer}
+#cairn-ade-stacks .m2-collab[hidden]{display:none}
+#cairn-ade-stacks .m2-collab>i{width:7px;height:7px;border-radius:50%;border:1px solid var(--ca-muted)}
+#cairn-ade-stacks .m2-collab[aria-pressed=true]{border-color:color-mix(in srgb,var(--ca-gold) 70%,var(--ca-line));color:var(--ca-ink);background:color-mix(in srgb,var(--ca-gold) 12%,transparent)}
+#cairn-ade-stacks .m2-collab[aria-pressed=true]>i{background:var(--ca-gold);border-color:var(--ca-gold)}
+#cairn-ade-stacks .m2-collab:hover:not(:disabled),#cairn-ade-stacks .m2-collab:focus-visible{color:var(--ca-ink);border-color:var(--ca-moss)}
+#cairn-ade-stacks .m2-collab:focus-visible{outline:2px solid var(--ca-moss);outline-offset:2px}
+#cairn-ade-stacks .m2-collab:disabled{opacity:.55;cursor:not-allowed}
+#cairn-ade-stacks .m2-to[data-mentioned=true]{border-color:var(--ca-gold);color:var(--ca-ink);box-shadow:0 0 0 2px color-mix(in srgb,var(--ca-gold) 30%,transparent)}
+#cairn-ade-stacks .m2-box{position:relative}
+#cairn-ade-stacks .m2-mention{position:absolute;left:10px;bottom:calc(100% + 6px);z-index:5;display:grid;gap:2px;min-width:220px;max-width:min(340px,calc(100% - 20px));max-height:260px;overflow:auto;padding:5px;border:1px solid var(--ca-line);border-radius:12px;background:var(--ca-raised);box-shadow:0 10px 28px rgba(0,0,0,.28)}
+#cairn-ade-stacks .m2-mention[hidden]{display:none}
+#cairn-ade-stacks .m2-mention button{display:flex;align-items:center;gap:8px;border:0;border-radius:8px;background:transparent;padding:6px 9px;font-size:13px;color:var(--ca-ink);text-align:left;cursor:pointer}
+#cairn-ade-stacks .m2-mention button .ca-stack{width:20px;min-width:20px}
+#cairn-ade-stacks .m2-mention button small{margin-left:auto;color:var(--ca-muted);font-size:11.5px}
+#cairn-ade-stacks .m2-mention button[aria-selected=true],#cairn-ade-stacks .m2-mention button:hover{background:var(--ca-moss-fill)}
+#cairn-ade-stacks .m2-mention-all{display:inline-grid;place-items:center;width:20px;height:20px;border-radius:50%;border:1px solid var(--ca-line);font-size:12px;color:var(--ca-muted)}
+#cairn-ade-stacks .m2-relay[data-paused=true]{border-color:var(--ca-line);background:var(--ca-surface)}
+#cairn-ade-stacks .m2-relay-continue{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;padding:4px 12px;border-radius:999px;color:var(--ca-ink)}
+#cairn-ade-stacks .m2-relay-continue svg{width:14px;height:14px}
+#cairn-ade-stacks .m2-relay-continue:hover:not(:disabled),#cairn-ade-stacks .m2-relay-continue:focus-visible{border-color:var(--ca-moss);color:var(--ca-moss)}
+#cairn-ade-stacks .m2-handoff{display:grid;gap:2px;margin:0 0 4px;padding:2px 0 2px 12px;border-left:2px solid color-mix(in srgb,var(--ca-gold) 45%,var(--ca-line));font-size:12.5px;color:var(--ca-muted)}
+#cairn-ade-stacks .m2-handoff-head{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;margin:0}
+#cairn-ade-stacks .m2-handoff-head>i{width:6px;height:6px;border-radius:50%;background:var(--ca-gold)}
+#cairn-ade-stacks .m2-handoff-head>span{color:var(--ca-ink);font-weight:600}
+#cairn-ade-stacks .m2-handoff-head>b{font-weight:500}
+#cairn-ade-stacks .m2-handoff-head time{opacity:.8}
+#cairn-ade-stacks .m2-handoff .m2-passed{margin-top:0}
+#cairn-ade-stacks .m2-baton{color:var(--ca-muted);font-size:12px;white-space:nowrap}
+#cairn-ade-stacks .m2-baton[data-baton=next]{color:color-mix(in srgb,var(--ca-gold) 70%,var(--ca-ink))}
+#cairn-ade-stacks .m2-verbatim{margin-top:8px}
+#cairn-ade-stacks .m2-verbatim>summary{cursor:pointer;color:var(--ca-muted)}
+#cairn-ade-stacks .m2-collab-row{display:grid;gap:6px;margin-top:10px}
+#cairn-ade-stacks .m2-prefs h3{margin:6px 0 2px;font-size:13px}
+@media (max-width:720px){#cairn-ade-stacks .m2-collab>span{display:none}#cairn-ade-stacks .m2-collab{padding:3px 9px}#cairn-ade-stacks .m2-mention{left:0;max-width:100%}}
+#cairn-ade-stacks .m2-relay{display:flex;align-items:center;flex-wrap:wrap;gap:8px 10px;border:1px solid color-mix(in srgb,var(--ca-gold) 55%,var(--ca-line));border-radius:12px;background:color-mix(in srgb,var(--ca-gold) 10%,var(--ca-raised));padding:6px 6px 6px 14px;font-size:13px;color:var(--ca-ink)}
+#cairn-ade-stacks .m2-relay[hidden]{display:none}
+#cairn-ade-stacks .m2-relay>i{width:8px;height:8px;border-radius:50%;background:var(--ca-gold);box-shadow:0 0 0 0 color-mix(in srgb,var(--ca-gold) 60%,transparent);animation:m2-relay-glow 1.8s ease-out infinite}
+#cairn-ade-stacks .m2-relay-label{font-weight:600}
+#cairn-ade-stacks .m2-relay-stop{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;padding:4px 12px;border-radius:999px;color:var(--ca-ink)}
+#cairn-ade-stacks .m2-relay-stop svg{width:14px;height:14px}
+#cairn-ade-stacks .m2-relay-stop:hover:not(:disabled),#cairn-ade-stacks .m2-relay-stop:focus-visible{border-color:var(--ca-red);color:var(--ca-red)}
+#cairn-ade-stacks .m2-relay-stop:disabled{opacity:.6;cursor:progress}
+@keyframes m2-relay-glow{0%{box-shadow:0 0 0 0 color-mix(in srgb,var(--ca-gold) 60%,transparent)}70%,100%{box-shadow:0 0 0 7px transparent}}
+@media (prefers-reduced-motion:reduce){#cairn-ade-stacks .m2-relay>i{animation:none}}
+#cairn-ade-stacks .m2-pass{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:6px}
+#cairn-ade-stacks .m2-reply .m2-pass .m2-pass-btn{font-size:12px;padding:3px 11px;border:1px solid var(--ca-line);border-radius:999px;color:var(--ca-muted)}
+#cairn-ade-stacks .m2-pass-btn:hover:not(:disabled),#cairn-ade-stacks .m2-pass-btn:focus-visible{color:var(--ca-ink);border-color:var(--ca-moss)}
+#cairn-ade-stacks .m2-pass-btn:disabled{opacity:.55;cursor:not-allowed}
+#cairn-ade-stacks .m2-pass-btn[aria-busy=true]{cursor:progress}
+#cairn-ade-stacks .m2-relay[data-done=true]{border-color:var(--ca-line);background:var(--ca-surface);color:var(--ca-muted);padding:8px 14px}
+#cairn-ade-stacks .m2-relay[data-done=true] .m2-relay-label{font-weight:500}
+#cairn-ade-stacks .m2-bubble[data-passed]{max-width:min(520px,100%)}
+#cairn-ade-stacks .m2-passed-head{margin:0;font-weight:600}
+#cairn-ade-stacks .m2-passed{margin-top:4px;font-size:12.5px}
+#cairn-ade-stacks .m2-passed>summary{cursor:pointer;color:var(--ca-muted);width:max-content}
+#cairn-ade-stacks .m2-passed>summary:hover,#cairn-ade-stacks .m2-passed>summary:focus-visible{color:var(--ca-ink)}
+#cairn-ade-stacks .m2-passed .m2-body{margin:8px 0 0;max-height:280px;overflow:auto;font-size:13px;opacity:.9}
+/* Phase B (owner ruling f930c58727b4): context meter, compaction, tool steps, fresh seat offer, lineage, seed rows and branch rooms. */
+#cairn-ade-stacks .m2-meter{display:inline-flex;align-items:center;margin-left:auto;padding:0 6px;border:1px solid var(--ca-line);border-radius:999px;font:10.5px/1.6 CairnMono,Consolas,monospace;color:var(--ca-muted);flex:none}
+#cairn-ade-stacks .m2-member small .m2-meter{margin-left:6px}
+#cairn-ade-stacks .m2-meter[data-zone=soft]{border-color:color-mix(in srgb,var(--ca-gold) 55%,var(--ca-line));color:var(--ca-ink)}
+#cairn-ade-stacks .m2-meter[data-zone=over]{border-color:var(--ca-gold);color:var(--ca-ink);background:color-mix(in srgb,var(--ca-gold) 14%,transparent)}
+#cairn-ade-stacks .m2-compacted{margin-left:4px;padding:0 6px;border-radius:999px;font:500 10px/1.6 CairnMono,Consolas,monospace;letter-spacing:.3px;color:var(--ca-muted);background:color-mix(in srgb,var(--ca-muted) 14%,transparent);flex:none}
+#cairn-ade-stacks .m2-ctx-facts{display:grid;grid-template-columns:auto 1fr;gap:2px 12px;margin:8px 0 0;font-size:12.5px}
+#cairn-ade-stacks .m2-ctx-facts dt{color:var(--ca-muted)}
+#cairn-ade-stacks .m2-ctx-facts dd{margin:0;min-width:0;overflow-wrap:anywhere}
+#cairn-ade-stacks .m2-lineage{margin-top:8px;font-size:12.5px}
+#cairn-ade-stacks .m2-lineage>summary{cursor:pointer;color:var(--ca-muted)}
+#cairn-ade-stacks .m2-lineage-row{border-left:2px solid var(--ca-line);padding:2px 0 2px 10px;margin-top:8px}
+#cairn-ade-stacks .m2-lineage-row>p{margin:0;color:var(--ca-muted)}
+#cairn-ade-stacks .m2-lineage-row .m2-resume{margin-top:4px}
+#cairn-ade-stacks .m2-lineage-row code{overflow-wrap:anywhere}
+#cairn-ade-stacks .m2-handoff-open{margin-top:8px;font-size:12.5px;padding:4px 12px;border-radius:999px;justify-self:start}
+#cairn-ade-stacks .m2-steps-chip{border:0;background:transparent;padding:0;cursor:pointer;font:inherit;font-size:12px;color:var(--ca-muted)}
+#cairn-ade-stacks .m2-steps-chip small{font-size:11.5px}
+#cairn-ade-stacks .m2-steps-chip b{font-weight:400;font-size:12px;margin-left:2px}
+#cairn-ade-stacks .m2-steps-chip:hover,#cairn-ade-stacks .m2-steps-chip:focus-visible{color:var(--ca-ink)}
+#cairn-ade-stacks .m2-steps{margin:4px 0 6px;padding:0 0 0 22px;font-size:12.5px;color:var(--ca-muted);display:grid;gap:1px}
+#cairn-ade-stacks .m2-steps li:last-child{color:var(--ca-ink)}
+#cairn-ade-stacks .m2-offer{display:flex;align-items:center;flex-wrap:wrap;gap:8px 10px;border:1px solid var(--ca-line);border-left:3px solid var(--ca-moss);border-radius:12px;background:var(--ca-surface);padding:6px 6px 6px 12px;margin-bottom:8px;font-size:13px}
+#cairn-ade-stacks .m2-offer[hidden]{display:none}
+#cairn-ade-stacks .m2-offer>i{width:7px;height:7px;border-radius:50%;background:var(--ca-moss);flex:none}
+#cairn-ade-stacks .m2-offer-text{flex:1 1 260px;min-width:0}
+#cairn-ade-stacks .m2-offer-text b{font-weight:600;margin-right:2px}
+#cairn-ade-stacks .m2-offer-text small{color:var(--ca-muted)}
+#cairn-ade-stacks .m2-offer-go,#cairn-ade-stacks .m2-offer-stay{font-size:12.5px;padding:4px 12px;border-radius:999px;color:var(--ca-ink)}
+#cairn-ade-stacks .m2-offer-go:hover:not(:disabled),#cairn-ade-stacks .m2-offer-go:focus-visible{border-color:var(--ca-moss);color:var(--ca-moss)}
+#cairn-ade-stacks .m2-offer button:disabled{opacity:.6;cursor:not-allowed}
+#cairn-ade-stacks .m2-seed{border-left-color:color-mix(in srgb,var(--ca-moss) 55%,var(--ca-line))}
+#cairn-ade-stacks .m2-seed .m2-handoff-head>i{background:var(--ca-moss)}
+#cairn-ade-stacks .m2-ck{color:var(--ca-muted);font-size:12px}
+#cairn-ade-stacks .m2-baton[data-baton=ready]{color:var(--ca-moss)}
+#cairn-ade-stacks .m2-branch-note{margin:0 0 4px;padding:8px 10px;border:1px solid var(--ca-line);border-left:3px solid var(--ca-moss);border-radius:8px;font-size:13px}
+#cairn-ade-stacks .m2-branch-note b{display:block;margin-bottom:2px}
+#cairn-ade-stacks .m2-ctx-edit .m2-collab-row:first-of-type{margin-top:4px}
+/* Seat trust tiers & silent fallback guard (Phase B.2, 88d1781d70e8): quiet badges only when a seat is not a plain Trusted peer. */
+#cairn-ade-stacks .m2-trust-badge{display:inline-block;margin-left:6px;font-size:10.5px;font-weight:600;font-style:normal;letter-spacing:.4px;text-transform:uppercase;border:1px solid var(--ca-line);border-radius:4px;padding:0 5px;line-height:16px;white-space:nowrap;vertical-align:1px;color:var(--ca-muted)}
+#cairn-ade-stacks .m2-trust-badge[data-tier=advisory]{color:var(--ca-ink);border-color:color-mix(in srgb,var(--ca-moss) 60%,var(--ca-line))}
+#cairn-ade-stacks .m2-trust-badge[data-tier=sandbox]{color:var(--ca-muted);border-style:dashed}
+#cairn-ade-stacks .m2-trust-badge[data-tier=fallback]{color:var(--ca-ink);border-color:var(--ca-gold);background:color-mix(in srgb,var(--ca-gold) 18%,transparent);text-transform:none;letter-spacing:.1px}
+#cairn-ade-stacks .m2-trust-pick{grid-template-columns:repeat(3,minmax(0,1fr))}
+#cairn-ade-stacks .m2-trust-pick label:has(input[value=sandbox]:checked){border-style:dashed}
+#cairn-ade-stacks .m2-standing{display:grid;grid-template-columns:auto 1fr;gap:2px 12px;margin:8px 0 0;font-size:12.5px;border-top:1px dashed var(--ca-line);padding-top:6px}
+#cairn-ade-stacks .m2-standing dt{color:var(--ca-muted)}
+#cairn-ade-stacks .m2-standing dd{margin:0;min-width:0;overflow-wrap:anywhere}
+#cairn-ade-stacks .m2-standing small{color:var(--ca-muted)}
+#cairn-ade-stacks .m2-trust-own p{display:flex;align-items:flex-start;gap:10px;margin:8px 0 0}
+#cairn-ade-stacks .m2-trust-own p>.ca-portrait{flex:none;width:28px;height:28px}
+#cairn-ade-stacks .m2-trust-own p>span:last-child{display:grid;gap:2px;min-width:0;justify-items:start}
+#cairn-ade-stacks .m2-trust-own .m2-trust-badge{margin-left:0}
+#cairn-ade-stacks .m2-trust-own small{font-size:12px;color:var(--ca-muted);line-height:1.45}
+@media (max-width:640px){#cairn-ade-stacks .m2-trust-pick{grid-template-columns:1fr}}
+#cairn-ade-stacks .m2-member small:has(.m2-trust-badge){flex-wrap:wrap;row-gap:3px;white-space:normal}
+#cairn-ade-stacks .m2-member small .m2-trust-badge{margin-left:0}
+/* Stage 2 (044f3a7db65a): a finished reply keeps its steps in a collapsed drawer. */
+#cairn-ade-stacks .m2-used{margin:2px 0 4px;font-size:12px;color:var(--ca-muted)}
+#cairn-ade-stacks .m2-used>summary{cursor:pointer;list-style:none;display:inline-flex;align-items:center;gap:5px;border-radius:4px}
+#cairn-ade-stacks .m2-used>summary::-webkit-details-marker{display:none}
+#cairn-ade-stacks .m2-used>summary::after{content:'▾';font-size:11px}
+#cairn-ade-stacks .m2-used[open]>summary::after{content:'▴'}
+#cairn-ade-stacks .m2-used>summary:hover,#cairn-ade-stacks .m2-used>summary:focus-visible{color:var(--ca-ink)}
+#cairn-ade-stacks .m2-used>summary:focus-visible{outline:2px solid var(--ca-ink);outline-offset:2px}
+#cairn-ade-stacks .m2-used .m2-steps li:last-child{color:var(--ca-muted)}

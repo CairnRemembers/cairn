@@ -241,7 +241,8 @@ def promote(vault: "Any", node_id: str) -> bool:
     Promote a node one tier hotter (2→1 or 1→0).
     Call when a node is referenced in the current session —
     it just proved its relevance, so it earns a hotter slot.
-    Returns True if promoted.
+    Returns True if promoted. An owner tier pin (Garden/CLI) is never
+    overridden: set_tier_auto skips pinned nodes and returns False.
     """
     row = vault.get(node_id)
     if not row:
@@ -249,12 +250,7 @@ def promote(vault: "Any", node_id: str) -> bool:
     current = row["memory_tier"]
     if current <= 0:
         return False
-    vault.conn.execute(
-        "UPDATE nodes SET memory_tier=? WHERE id=?",
-        (current - 1, node_id)
-    )
-    vault.conn.commit()
-    return True
+    return vault.set_tier_auto(node_id, current - 1, expected=current)
 
 
 def demote_cold(
@@ -269,7 +265,8 @@ def demote_cold(
 
     Keeps the warm pool lean — only relevant nodes stay scheduled.
     Stale context drops to retrieval-only automatically.
-    Returns count of demoted nodes.
+    Returns count of demoted nodes (rows actually changed; owner-pinned
+    nodes are skipped by set_tier_auto and not counted).
     """
     rows = vault.conn.execute("""
         SELECT n.id
@@ -285,13 +282,8 @@ def demote_cold(
     demoted = 0
     for row in rows:
         if row["id"] not in referenced_ids:
-            vault.conn.execute(
-                "UPDATE nodes SET memory_tier=2 WHERE id=? AND memory_tier=1",
-                (row["id"],)
-            )
-            demoted += 1
-    if demoted:
-        vault.conn.commit()
+            if vault.set_tier_auto(row["id"], 2, expected=1):   # still warm, in the same UPDATE
+                demoted += 1
     return demoted
 
 

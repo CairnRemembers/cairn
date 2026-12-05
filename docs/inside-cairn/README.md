@@ -4,7 +4,7 @@ Keep useful work within reach. Cairn stores notes and decisions in a local vault
 
 These recordings show a local installation. Private text uses examples; controls and source attribution are retained. The exact running commit was not captured, so release parity is unverified. See [recording notes](DEMO-NOTES.md).
 
-Select a screenshot or video link below to open its MP4 file. Read about the memory layer and setup options on the [Cairn website](https://cairnremembers.com/).
+Select a screenshot or video link below to open its MP4 file. The Workspace image at the end is a still illustration, not a recording. Read about the memory layer and setup options on the [Cairn website](https://cairnremembers.com/).
 
 ## Hub
 
@@ -56,10 +56,18 @@ Hover over points in the memory map to preview their notes, kinds and dates. The
 
 Five recorded hover positions reveal connected memories. Each tooltip retains its actual kind and date; only its private excerpt is replaced. The graph and links are original, with no Recent-ring toggles or invented interactions.
 
+## Workspace
+
+Claude, Codex and Gemini work together on one project in Cairn Workspace, new in 0.4.0. You decide who's in the room and when anything is sent.
+
+[![Workspace](posters/workspace.png)](posters/workspace.png)
+
+This is a still image, not a recording. It shows an illustrative multi-agent Cairn Workspace conversation: the chat titles, messages and teammate roles are examples, not a recorded session. It shows the sidebar teammates with their roles, baton handoffs such as "Claude → Codex", and the composer with its teammate picker. See [recording notes](DEMO-NOTES.md).
+
 ## Bring your history with you
 
 Import supported ChatGPT, Claude or Gemini exports to bring earlier conversations into the vault. Imports preserve available conversation text; a separate backfill workflow can extract facts and decisions. For new work, save notes or enable a supported capture integration. Available detail depends on the source and settings.
 
 ## Get Cairn
 
-Install Cairn, connect a compatible app, then ask its assistant to save and read a test note. Follow the [setup guide for release 0.3.3](https://github.com/CairnRemembers/cairn/blob/v0.3.3/QUICKSTART.md). The dashboard, search by meaning and automatic capture are optional, separate setup steps.
+Install Cairn, connect a compatible app, then ask its assistant to save and read a test note. Follow the [setup guide for release 0.4.0](https://github.com/CairnRemembers/cairn/blob/v0.4.0/QUICKSTART.md). The dashboard, search by meaning and automatic capture are optional, separate setup steps.

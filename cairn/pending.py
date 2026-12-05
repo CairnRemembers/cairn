@@ -13,6 +13,8 @@ Single source of truth for the path + record shape so the three callers
 """
 from __future__ import annotations
 import json
+import os
+import time
 from pathlib import Path
 from typing import Optional
 
@@ -46,7 +48,7 @@ def read(session: str) -> list[dict]:
         return []
     out = []
     try:
-        for ln in p.read_text(encoding="utf-8", errors="replace").splitlines():
+        for ln in p.read_text(encoding="utf-8", errors="replace").split("\n"):
             ln = ln.strip()
             if not ln:
                 continue
@@ -57,40 +59,88 @@ def read(session: str) -> list[dict]:
     except Exception:
         return []
     return out
+
+
+def claim_files(session: str) -> list[Path]:
+    """Every claim file this session has on disk, oldest first: a buffer moved
+    aside by claim() whose records are not yet kept anywhere else (a sweep that
+    stopped early leaves its claim here, and the next one reads it again). The
+    old drain()'s .jsonl.draining leftover counts as the oldest claim."""
+    base = _safe_name(session)
+    legacy = PENDING_DIR / f"{base}.jsonl.draining"
+    found = sorted(PENDING_DIR.glob(f"{base}.jsonl.claim-*")) if PENDING_DIR.exists() else []
+    return ([legacy] if legacy.exists() else []) + found
+
+
+def claim(session: str) -> list[Path]:
+    """Move the live buffer aside into a new claim file, then return every claim
+    file (claim_files). The rename is the only thing done to the live buffer: an
+    append after it starts a fresh buffer that this sweep never reads or deletes.
+    If the rename keeps failing (a writer holds the file), the buffer stays where
+    it is for the next Stop; nothing is read in place and nothing is deleted."""
+    p = buffer_path(session)
+    for _ in range(3):
+        target = PENDING_DIR / f"{_safe_name(session)}.jsonl.claim-{time.time_ns():020d}-{os.getpid()}"
+        try:
+            p.rename(target)
+            break
+        except FileNotFoundError:
+            break                  # no live buffer: nothing new to claim
+        except OSError:
+            time.sleep(0.05)
+    return claim_files(session)
+
+
+def read_claims(files: list[Path]) -> tuple[list, list]:
+    """(records, done). records: every record in the files, in order; a line that
+    isn't JSON is kept verbatim as {"unparsed_line": ...}, never dropped. done:
+    (file, size) for each file read in full as valid UTF-8, the only files
+    release() may delete. A file that can't be read, or isn't valid UTF-8, is
+    left out of done and stays on disk."""
+    records, done = [], []
+    for f in files:
+        try:
+            data = f.read_bytes()
+        except OSError:
+            continue
+        try:
+            text, whole = data.decode("utf-8"), True
+        except UnicodeDecodeError:
+            text, whole = data.decode("utf-8", errors="replace"), False
+        for ln in text.split("\n"):
+            ln = ln.strip()
+            if not ln:
+                continue
+            try:
+                records.append(json.loads(ln))
+            except ValueError:
+                records.append({"unparsed_line": ln})
+        if whole:
+            done.append((f, len(data)))
+    return records, done
+
+
+def release(done: list) -> None:
+    """Delete claim files whose records are now kept elsewhere (saved in a turn or
+    held in the capture cursor). Call it only after that is durable. A file whose
+    size changed since it was read is kept; a failed delete keeps the file too,
+    and the next sweep reads it again (a duplicate, never a loss)."""
+    for f, size in done:
+        try:
+            if f.stat().st_size == size:
+                f.unlink()
+        except OSError:
+            pass
 
 
 def drain(session: str) -> list[dict]:
-    """Read + clear the buffer atomically-enough (rename then read). Returns the
-    records that were pending for this session. Called once per turn at Stop."""
-    p = buffer_path(session)
-    if not p.exists():
-        return []
-    tmp = p.with_suffix(".jsonl.draining")
-    try:
-        p.rename(tmp)              # claim the buffer so a concurrent append starts fresh
-    except Exception:
-        tmp = p                    # rename failed (locked?) — fall back to read-in-place
-    out = []
-    try:
-        for ln in tmp.read_text(encoding="utf-8", errors="replace").splitlines():
-            ln = ln.strip()
-            if not ln:
-                continue
-            try:
-                out.append(json.loads(ln))
-            except Exception:
-                continue
-    except Exception:
-        out = []
-    finally:
-        try:
-            if tmp != p and tmp.exists():
-                tmp.unlink()
-            elif tmp == p and p.exists():
-                p.unlink()
-        except Exception:
-            pass
-    return out
+    """Claim, read and release in one call: returns the records pending for this
+    session and leaves the buffer empty. Built on claim()/release(), so a failed
+    rename or an unreadable file keeps its data on disk instead of deleting it.
+    turn_hook does not use this (it releases only after the cursor is saved)."""
+    records, done = read_claims(claim(session))
+    release(done)
+    return records
 
 
 def sweep_stale(max_age_hours: float = 24.0) -> int:

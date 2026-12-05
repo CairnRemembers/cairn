@@ -238,7 +238,7 @@ def consolidate(
                                last_injected=r["last_injected"]):
                 report["members_boosted"] += 1
             if r["memory_tier"] == 1:
-                if v.set_tier(r["id"], 2):
+                if v.set_tier_auto(r["id"], 2, expected=1):   # D2: owner pins win; still warm
                     report["members_demoted"] += 1
 
         detail["new_node"] = new_node.id

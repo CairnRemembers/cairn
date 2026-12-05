@@ -234,120 +234,6 @@ def _components(d: dict):
     return c or None
 
 
-def fetch_pack(
-    query: str,
-    vault: Optional[Vault] = None,
-    budget_tokens: int = 1500,
-    k: int = 20,
-    channel: str = "fetch",
-    account: Optional[str] = None,
-    session: Optional[str] = None,
-) -> dict:
-    """
-    THE token-saving retrieval: one query → only what matters, fitted to a
-    budget. Strongest hits get verbatim text; the rest return as gists with
-    ids for follow-up. An AI calls this instead of re-reading sources.
-
-    Graph-RAG: after the similarity hits, the pack appends gists of nodes
-    strongly WIRED to the top hits (precomputed edges table) — connected
-    context similarity alone would miss. Costs a few tokens, no embedding work.
-    """
-    v = vault or Vault()
-    hits = v.query_episodic(query, k=k)
-
-    origin_cache: dict = {}
-    if account:                    # optional galaxy filter — case-insensitive
-        want = account.strip().lower()
-        kept = []
-        for d in hits:
-            acct, _ = _session_origin(v, d.get("session"), origin_cache)
-            if acct and acct.strip().lower() == want:
-                kept.append(d)
-        hits = kept
-
-    pack, used = [], 0
-    for i, d in enumerate(hits):
-        gist = d.get("gist") or (d.get("query") or "")[:90]
-
-        src = "memory"
-        tags = d.get("tags") or "[]"
-        m = re.search(r'"file:([^"]+)"', tags if isinstance(tags, str) else "")
-        if m:
-            src = m.group(1)
-        elif d.get("session"):
-            src = d["session"][:40]
-
-        verbatim = ""
-        body = d.get("output_preview") or d.get("query") or ""
-        est_full = max(1, len(body) // 4)
-        if used + est_full <= budget_tokens and i < 8:
-            verbatim = body[:PREVIEW_CHARS]
-            used += est_full
-        else:
-            used += max(1, len(gist) // 4)
-
-        acct, harn = _session_origin(v, d.get("session"), origin_cache)
-        pack.append({
-            "id":     d.get("id"),
-            "kind":   d.get("kind"),
-            "source": src,
-            "gist":   gist,
-            "text":   verbatim,     # "" when only the gist fit the budget
-            "score":  round(d.get("score", 0), 3),
-            # WHY this ranked — the ranking engine's own components, carried
-            # through (query_episodic already computes them) so a prominent hit
-            # can be seen for what it is, not mistaken for confidence/truth.
-            # Only present when the ranker emitted them: the keyword fallback and
-            # legacy packs won't, and we never invent a value. Full precision
-            # kept here; render rounds. Never attached to graph-linked hits below
-            # (those come from edges, not the cosine ranking — no components).
-            "components": _components(d),
-            "origin": _origin_label(acct, harn),
-        })
-
-    # graph-RAG hop — wired context the cosine ranking can't see
-    linked = []
-    try:
-        top_ids = [r["id"] for r in pack[:6] if r["id"]]
-        for n in _strong_neighbors(v, top_ids):
-            gist = n.get("gist") or (n.get("query") or "")[:90]
-            used += max(1, len(gist) // 4)
-            linked.append({
-                "id":     n["id"],
-                "kind":   n.get("kind"),
-                "source": (n.get("session") or "")[:40],
-                "gist":   gist,
-                "weight": round(n.get("edge_weight", 0), 3),
-            })
-            if used >= budget_tokens:
-                break
-    except Exception:
-        pass   # edges table may not exist yet — fetch works without it
-
-    # attention-ledger receipts: a pulled memory was SHOWN, same as a pushed
-    # one — the scheduler needs the complete attention history either way
-    shown = [r["id"] for r in pack if r["id"]] + [l["id"] for l in linked]
-    # Receipt is credited to the CALLER's identity when given (the MCP server
-    # passes the honest per-connection session), NOT the ambient last_session.txt
-    # — otherwise a non-Claude client's retrieval was filed under whatever Claude
-    # session happened to be open. Falls back to the ambient id for CLI/back-compat.
-    v.record_shown(shown, channel=channel, session=(session or _current_session()),
-                   trigger=query[:80])
-
-    # annotate-only relations: decoration on the frozen ranking, never
-    # selection. Absent when no relations exist (byte-identical output).
-    try:
-        ann = v.relation_annotations(shown)
-        for r in pack + linked:
-            if r.get("id") in ann:
-                r["relation"] = ann[r["id"]]
-    except Exception:
-        pass
-
-    return {"query": query, "results": pack, "linked": linked,
-            "tokens_est": used, "count": len(pack)}
-
-
 def drift_pack(
     query: str,
     vault: Optional[Vault] = None,
@@ -507,38 +393,238 @@ def _raw_components(comp: dict) -> str:
     return ("; raw: " + ", ".join(parts)) if parts else ""
 
 
-def render_pack(pack: dict) -> str:
-    """Render a fetch pack as a drop-in context block (human/AI readable)."""
-    lines = [
-        f'# cairn fetch: "{pack["query"]}"',
-        f"# {pack['count']} results, ~{pack['tokens_est']} tokens "
-        f"(instead of re-reading sources wholesale)",
-    ]
-    # One legend per pack — only when some hit actually carries components, so a
-    # keyword-fallback pack stays quiet. Rank is a RETRIEVAL ORDER, not truth.
-    if any(r.get("components") for r in pack["results"]):
-        lines.append(
-            "# rank = weighted retrieval score, NOT confidence — sim=cosine "
-            "similarity · rec=creation recency · kw=keyword coverage · "
-            "imp=importance prior (raw values are unweighted)")
-    lines.append("")
-    for r in pack["results"]:
-        tag = f"  · {r['origin']}" if r.get("origin") else ""
-        lines.append(f"## [{r['kind']}] {r['source']}  "
-                     f"(rank {r['score']}{_raw_components(r.get('components'))}){tag}")
-        if r.get("relation"):
-            lines.append(f"  {r['relation']}")
-        if r["text"]:
-            lines.append(r["text"])
+def _scoped_neighbors(v, node_ids, scope, limit=6):
+    if not node_ids:
+        return []
+    marks = ','.join('?' for _ in node_ids)
+    clause, args = scope
+    # Scope and dedup precede LIMIT, so out-of-scope edges cannot displace hits.
+    rows = v.conn.execute(f"""
+        SELECT nodes.*, max(e.weight) AS edge_weight FROM edges e JOIN nodes
+        ON nodes.id=CASE WHEN e.src IN ({marks}) THEN e.dst ELSE e.src END
+        WHERE e.type='semantic' AND e.tier='strong'
+        AND (e.src IN ({marks}) OR e.dst IN ({marks}))
+        AND nodes.id NOT IN ({marks}) AND {clause}
+        GROUP BY nodes.id ORDER BY edge_weight DESC, nodes.id LIMIT ?
+    """, node_ids * 4 + args + [limit]).fetchall()
+    return [dict(r) for r in rows]
+
+
+def _packed_source(v, d, origin_cache, project=None):
+    import json
+    try:
+        tags = json.loads(d.get('tags') or '[]') if isinstance(d.get('tags'), str) else d.get('tags', [])
+    except (ValueError, TypeError):
+        tags = []
+    tags = tags if isinstance(tags, list) else []
+    members = [t[7:] for t in tags if isinstance(t, str) and t.startswith('member:')]
+    acct, harn = _session_origin(v, d.get('session'), origin_cache)
+    source = next((t[5:] for t in tags if isinstance(t, str) and t.startswith('file:')),
+                  d.get('session') or 'memory')
+    return {
+        'id': d['id'], 'kind': d.get('kind'), 'source': source,
+        'session': d.get('session'), 'speaker': d.get('speaker') or 'unknown',
+        'account': acct, 'project': project, 'timestamp': d.get('timestamp'),
+        'origin': _origin_label(acct, harn), 'model': d.get('model'),
+        'source_event': None,  # No verified event identifier exists in this schema.
+        'derivation': 'consolidated_members' if 'consolidated' in tags else 'unknown',
+        'source_ids': members, 'lineage_status': 'recorded_tags_unverified' if members else 'unknown',
+        'evidence_status': 'source_statement_not_truth_or_permission',
+        'status': d.get('status'), 'indexing': 'unembedded' if d.get('embedding') is None else 'embedded',
+        'retrieval': d.get('retrieval', 'semantic_or_keyword'),
+        'gist': d.get('gist') or (d.get('query') or '')[:90],
+        'text': '', 'text_status': 'gist_only',
+        'score': round(d.get('score', 0), 3),
+        'components': _components(d),
+        'relations': [],
+    }
+
+
+def fetch_pack(query: str, vault: Optional[Vault] = None, budget_tokens: int = 2500,
+               k: int = 20, channel: str = 'fetch', account: Optional[str] = None,
+               session=None, *, session_id=None, project=None, as_of=None, include_void=False,
+               max_bytes=None, include_fresh=True) -> dict:
+    """Scoped candidate assembly with bounded correction hydration.
+
+    k counts semantic/fallback candidates; fresh union adds at most min(k,4).
+    budget_tokens is an estimate (4 UTF-8 bytes/token), not tokenizer accounting.
+    max_bytes optionally imposes an exact rendered UTF-8 byte cap. All rendered
+    headers, provenance, relation labels and bodies consume that same cap.
+    empty_render flags zero-evidence packs; a bounded notice is rendered when
+    it fits. evidence_rows counts results, corrections and linked evidence.
+    """
+    v = vault or Vault()
+    if include_void:
+        raise ValueError('Archived retrieval is not supported by this runtime.')
+    cap = max(0, int(budget_tokens) * 4)
+    if max_bytes is not None:
+        cap = min(cap, max(0, int(max_bytes)))
+    from cairn import recall_context as rc
+    scope = rc.scope_clause(session_id, account, project, as_of, include_void)
+    hits = rc.scoped_hits(v, query, k, scope, scoped=any(x is not None for x in (session_id, account, project, as_of)), include_fresh=include_fresh)
+    if not rc.coordination_query(query):
+        hits.sort(key=rc.coordination)
+    project_context = rc.project_context(v, query, scope, as_of=as_of)
+    # Fresh candidates are additive; protect the original semantic top-k.
+    raw = {d['id']: d for d in hits}
+    ordered = list(raw)
+    relation_ids = []
+    relation_map = {}
+    frontier = ordered[:8]
+    # Two hops catch correction-of-correction; bounded expansion is disclosed.
+    for depth in range(2):
+        incoming = v.incoming_relations(frontier)
+        next_frontier = []
+        for nid in frontier:
+            for relation, rid in incoming.get(nid, []):
+                row = v.conn.execute('SELECT * FROM nodes WHERE id=? AND ' + scope[0],
+                                     [rid] + scope[1]).fetchone()
+                if row is None:
+                    # Do not leak identifiers from another account/project/time.
+                    if not scope[1]:
+                        exists = v.conn.execute('SELECT 1 FROM nodes WHERE id=?', (rid,)).fetchone()
+                        if not exists:
+                            relation_map.setdefault(nid, []).append({'type': relation, 'id': rid, 'body_status': 'unavailable'})
+                    continue
+                relation_map.setdefault(nid, []).append({'type': relation, 'id': rid, 'body_status': 'not_packed'})
+                if rid not in raw and len(relation_ids) < 8:
+                    raw[rid] = dict(row)
+                    relation_ids.append(rid)
+                    next_frontier.append(rid)
+                elif rid in raw and rid not in frontier:
+                    next_frontier.append(rid)
+        frontier = list(dict.fromkeys(next_frontier))[:8]
+        if not frontier:
+            break
+    neighbor_ids = []
+    for d in _scoped_neighbors(v, ordered[:6], scope):
+        if d['id'] not in raw:
+            raw[d['id']] = d
+            neighbor_ids.append(d['id'])
+    cache = {}
+    rows = {nid: _packed_source(v, d, cache, project) for nid, d in raw.items()}
+    from cairn.attribution import annotations as attribution_annotations
+    for nid, label in attribution_annotations(v.conn, list(rows)).items():
+        rows[nid]['attribution_supplement'] = label
+    for nid, relations in relation_map.items():
+        rows[nid]['relations'] = list({(r['type'], r['id']): r for r in relations}.values())
+        # Preserve the existing structured fetch annotation for API callers,
+        # using only relations that survived the explicit retrieval scope.
+        words={'corrects':'corrected by','supersedes':'superseded by','resolves':'resolved by',
+               'narrows':'scope narrowed by','applies-after':'later state in','conflicts-with':'conflicts with'}
+        rows[nid]['relation']='; '.join(f"{words.get(r['type'],'related source')} [{r['id']}]" for r in rows[nid]['relations'])
+    pack = {'query': query, 'results': [], 'linked': [], 'corrections': [],
+            'tokens_est': 0, 'count': 0, 'omitted': 0, 'budget_bytes': cap,
+            'coverage': 'bounded: fresh<=4/256 lexical rows; relation<=8/two hops; graph<=6',
+            'as_of': as_of, 'include_void': include_void, 'project_context': rc.render_context(project_context, int(cap * .4))}
+    def measure():
+        current = {r['id']: r for g in ('results', 'corrections', 'linked') for r in pack[g]}
+        for row in current.values():
+            for relation in row['relations']:
+                if relation['body_status'] != 'unavailable':
+                    target = current.get(relation['id'])
+                    relation['body_status'] = target['text_status'] if target else 'not_packed'
+        return len(render_pack(pack).encode('utf-8'))
+    # Reserve explicit follow-up evidence immediately after its source, before
+    # unrelated hits spend the budget. This is not a truth/rank override: only
+    # already-hydrated, scope-checked relations participate, and older evidence
+    # remains. One admission attempt per ID also bounds cycles/shared targets.
+    groups = {nid: group for group, ids in
+              [('results', ordered), ('corrections', relation_ids), ('linked', neighbor_ids)]
+              for nid in ids}
+    attempted = set()
+    def admit(nid):
+        if nid in attempted or nid not in groups:
+            return
+        attempted.add(nid)
+        group = groups[nid]
+        pack[group].append(rows[nid])
+        if measure() > cap:
+            pack[group].pop()
+            pack['omitted'] += 1
+        for relation in relation_map.get(nid, []):
+            admit(relation['id'])
+    for nid in ordered + relation_ids + neighbor_ids:
+        admit(nid)
+    # Correction body priority applies equally when it was already a normal hit.
+    related = [r['id'] for rels in relation_map.values() for r in rels]
+    priority = list(dict.fromkeys(related + ordered + relation_ids + neighbor_ids))
+    packed = {r['id']: r for group in ('results', 'corrections', 'linked') for r in pack[group]}
+    for nid in priority:
+        if nid not in packed:
+            continue
+        d, row = raw[nid], packed[nid]
+        # ingest_path stores the actual file chunk in output_preview; its
+        # episodic text is a lossy query/preview synthesis, not the source body.
+        if d.get('kind') == 'file_chunk' and d.get('output_preview'):
+            body = d['output_preview']
         else:
-            lines.append(f"  -> {r['gist']}   (id {r['id']} for full text)")
-        lines.append("")
-    if pack.get("linked"):
-        lines.append("## wired to the top hits (graph edges, not similarity):")
-        for r in pack["linked"]:
-            lines.append(f"  ~ [{r['kind']}] {r['gist']}   "
-                         f"(edge {r['weight']}, id {r['id']})")
-            if r.get("relation"):
-                lines.append(f"    {r['relation']}")
-        lines.append("")
-    return "\n".join(lines)
+            body = max((d.get(field) or '' for field in
+                        ('query', 'output_preview', 'episodic_text')), key=len)
+        row['text'] = body[:PREVIEW_CHARS]
+        row['text_status'] = 'stored_preview' if len(body) <= PREVIEW_CHARS else 'truncated_preview'
+        if measure() > cap:
+            row['text'], row['text_status'] = '', 'gist_only'
+    for row in packed.values():
+        for relation in row['relations']:
+            target = packed.get(relation['id'])
+            if target:
+                relation['body_status'] = target['text_status']
+    # Updating status labels can cost bytes; remove body upgrades, then rows,
+    # deterministically until the complete serialized rendering fits.
+    for nid in reversed(priority):
+        if measure() <= cap:
+            break
+        if nid in packed:
+            packed[nid]['text'], packed[nid]['text_status'] = '', 'gist_only'
+    for group in ('linked', 'corrections', 'results'):
+        while pack[group] and measure() > cap:
+            pack[group].pop()
+            pack['omitted'] += 1
+    pack['evidence_rows'] = sum(len(pack[g]) for g in ('results', 'corrections', 'linked'))
+    if not pack['evidence_rows'] or measure() > cap:
+        pack['empty_render'] = True
+    pack['count'] = len(pack['results'])
+    pack['rendered_bytes'] = measure()
+    pack['tokens_est'] = (pack['rendered_bytes'] + 3) // 4
+    shown = [r['id'] for g in ('results', 'corrections', 'linked') for r in pack[g]]
+    pack['context_source_ids'] = ([] if pack.get('empty_render') else
+        rc.context_source_ids(project_context, pack['project_context']))
+    shown = list(dict.fromkeys(shown + pack['context_source_ids']))
+    if pack.get('empty_render'):shown=[]
+    v.record_shown(shown, channel=channel, session=(session or _current_session()), trigger=query[:80])
+    return pack
+
+
+def render_pack(pack: dict) -> str:
+    """One budgeted reader view, including all evidence and provenance labels."""
+    if pack.get('empty_render'):
+        notice = '# No evidence rows were packed.'
+        return notice if len(notice.encode('utf-8')) <= pack.get('budget_bytes', 0) else ''
+    lines = [f"# cairn fetch: {pack['query']}",
+             '# Source statements; relation claims establish neither truth nor permission.',
+             '# ' + pack.get('coverage', ''),
+             f"# omitted candidates: {pack.get('omitted', 0)}"]
+    if pack.get('project_context'):
+        lines.append(pack['project_context'])
+    if pack.get('as_of'):
+        lines.append(f"# created as of {pack['as_of']}; archived evidence={pack['include_void']}")
+    for group in ('results', 'corrections', 'linked'):
+        for r in pack.get(group, []):
+            lines.append(f"## [{r['id']}] {r['kind']} ({group}; {r['text_status']})")
+            origin = f" · {r['origin']}" if r.get('origin') else ''
+            lines.append(f"time={r['timestamp']} speaker={r['speaker']}{origin} indexing={r['indexing']}")
+            if r['source_ids']:
+                lines.append('recorded member IDs (unverified independence): ' + ','.join(r['source_ids']))
+            for rel in r['relations']:
+                # incoming_relations stores the resolver on its TARGET row.
+                phrase = {
+                    'corrects': 'corrected by', 'supersedes': 'superseded by',
+                    'resolves': 'resolved by', 'narrows': 'scope narrowed by',
+                    'applies-after': 'later state in', 'conflicts-with': 'conflicts with',
+                }.get(rel['type'], 'related source')
+                lines.append(f"relation claim: {rel['type']}; this source {phrase} [{rel['id']}] ({rel['body_status']})")
+            if r.get('attribution_supplement'):
+                lines.append(r['attribution_supplement'])
+            lines.append(r['text'] or r['gist'])
+    return '\n'.join(lines)
