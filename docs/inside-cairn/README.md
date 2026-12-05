@@ -4,7 +4,15 @@ Keep useful work within reach. Cairn stores notes and decisions in a local vault
 
 These recordings show a local installation. Private text uses examples; controls and source attribution are retained. The exact running commit was not captured, so release parity is unverified. See [recording notes](DEMO-NOTES.md).
 
-Select a screenshot or video link below to open its MP4 file. The Workspace image at the end is a still illustration, not a recording. Read about the memory layer and setup options on the [Cairn website](https://cairnremembers.com/).
+Select a screenshot or video link below to open its MP4 file. The Workspace image at the top is a still illustration, not a recording. Read about the memory layer and setup options on the [Cairn website](https://cairnremembers.com/).
+
+## Workspace *(New in 0.4.0)*
+
+Claude, Codex and Gemini work together on one project in Cairn Workspace, new in 0.4.0. You decide who's in the room and when anything is sent.
+
+[![Workspace](posters/workspace.png)](posters/workspace.png)
+
+This is a still image, not a recording. It shows an illustrative multi-agent Cairn Workspace conversation: the chat titles, messages and teammate roles are examples, not a recorded session. It shows the sidebar teammates with their roles, baton handoffs such as "Claude → Codex", and the composer with its teammate picker. See [recording notes](DEMO-NOTES.md).
 
 ## Hub
 
@@ -55,14 +63,6 @@ Hover over points in the memory map to preview their notes, kinds and dates. The
 [Open Connections video — 8 seconds](clips/connections.mp4)
 
 Five recorded hover positions reveal connected memories. Each tooltip retains its actual kind and date; only its private excerpt is replaced. The graph and links are original, with no Recent-ring toggles or invented interactions.
-
-## Workspace
-
-Claude, Codex and Gemini work together on one project in Cairn Workspace, new in 0.4.0. You decide who's in the room and when anything is sent.
-
-[![Workspace](posters/workspace.png)](posters/workspace.png)
-
-This is a still image, not a recording. It shows an illustrative multi-agent Cairn Workspace conversation: the chat titles, messages and teammate roles are examples, not a recorded session. It shows the sidebar teammates with their roles, baton handoffs such as "Claude → Codex", and the composer with its teammate picker. See [recording notes](DEMO-NOTES.md).
 
 ## Bring your history with you
 
