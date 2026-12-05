@@ -7,6 +7,8 @@ CONTRIBUTING.md text eol=lf
 QUICKSTART.md text eol=lf
 README.md text eol=lf
 cairn/** text=auto eol=lf
+# Hash-pinned Workspace bundle must preserve exact bytes across every OS checkout.
+cairn/assets/workspace/1.5.0/** -text -eol
 tests/** text=auto eol=lf
 docs/** text=auto eol=lf
 .github/** text=auto eol=lf

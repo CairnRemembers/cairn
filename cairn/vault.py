@@ -2266,7 +2266,7 @@ class Vault:
                     + W_KEYWORD * kw + W_IMPORTANCE * imp)
             scored.append((comp, cos_sim, rec, kw, imp, row))
 
-        scored.sort(key=lambda x: -x[0])
+        scored.sort(key=lambda x: (-x[0], x[5]["id"]))
         results = []
         for comp, cos_sim, rec, kw, imp, row in scored[:k]:
             d = dict(row)
@@ -2372,7 +2372,7 @@ class Vault:
 
         ranked = sorted(
             ((float(scores[i]) + w_kw * kw_scores.get(i, 0.0), i) for i in cand),
-            key=lambda t: -t[0])[:k]
+            key=lambda t: (-t[0], idx.ids[t[1]]))[:k]
         if not ranked:
             return []
 

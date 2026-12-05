@@ -105,7 +105,7 @@ def test_bundle_rejects_unlisted_files(tmp_path):
 def test_bundle_rejects_reparse_attribute(tmp_path,monkeypatch):
     root=bundle(tmp_path);target=root/'release.json';original=Path.lstat
     monkeypatch.setattr(Path,'lstat',lambda path,*a,**k:
-        SimpleNamespace(st_file_attributes=0x400) if path==target else original(path,*a,**k))
+        SimpleNamespace(st_mode=0, st_file_attributes=0x400) if path==target else original(path,*a,**k))
     with pytest.raises(ValueError):host.Loader(root)
 
 

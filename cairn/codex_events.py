@@ -123,7 +123,7 @@ def enroll(db, stream, path, thread, policy, *, home, fence, seed=None, seed_sha
     session = "codex-"+thread
     if seed is None:
         require(timestamp(row["timestamp"])>=timestamp(policy["since"]) and
-                datetime.fromtimestamp(stat.st_birthtime,timezone.utc)>=datetime.fromisoformat(policy["since"]),
+                datetime.fromtimestamp(getattr(stat,"st_birthtime",stat.st_ctime),timezone.utc)>=datetime.fromisoformat(policy["since"]),
                 "historical_session_needs_seed")
         offset, line = stream.tell(), 1
         require(not db.execute("SELECT 1 FROM nodes WHERE session=? LIMIT 1",(session,)).fetchone(),

@@ -645,6 +645,7 @@ def test_verbatim_real_junction_rejected_and_target_unchanged(fixture,tmp_path):
         link.rmdir()
 
 
+@pytest.mark.skipif(os.name!="nt",reason="Windows reparse point attributes")
 @pytest.mark.parametrize("phase",["leaf_before","ancestor_before","leaf_after","ancestor_after"])
 def test_reparse_checks_preserved_before_and_after_resolution(fixture,monkeypatch,phase):
     from cairn.capture_fence import canonical,FenceHeld

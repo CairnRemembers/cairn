@@ -46,7 +46,7 @@ class PortableTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             for name in ('python.exe','pythonw.exe'):
                 p=Path(directory)/name;p.write_bytes(b'inert')
-                if name=='python.exe':self.assertEqual(launcher.python_executable(p),p)
+                if name=='python.exe':self.assertEqual(launcher.python_executable(p),p.resolve())
                 else:
                     with self.assertRaises(ValueError):launcher.python_executable(p)
 

@@ -6,8 +6,11 @@ Windows releases the byte lock on process death. Same-user hostile writes and
 pre-existing hooks that do not import this module remain outside this contract.
 """
 import errno
-import msvcrt
 import os
+if os.name == "nt":
+    import msvcrt
+else:
+    import fcntl
 import re
 from pathlib import Path
 import threading
@@ -53,15 +56,21 @@ def normalize_windows_path(path):
     return value
 
 
+def _is_reparse(p):
+    if os.name == "nt":
+        return bool(p.lstat().st_file_attributes & 0x400)
+    return p.is_symlink()
+
+
 def canonical(path):
     try:
         raw=Path(normalize_windows_path(path)).absolute()
         for p in (raw,*raw.parents):
-            if p.exists() and p.lstat().st_file_attributes & 0x400:
+            if p.exists() and _is_reparse(p):
                 raise FenceHeld('capture_fence_reparse')
         result=Path(normalize_windows_path(raw.resolve(strict=True)))
         for p in (result,*result.parents):
-            if p.lstat().st_file_attributes & 0x400:
+            if _is_reparse(p):
                 raise FenceHeld('capture_fence_reparse')
         return result
     except OSError:
@@ -80,10 +89,14 @@ class CaptureFence:
             self.stream.seek(0)
             while True:
                 try:
-                    msvcrt.locking(self.stream.fileno(),msvcrt.LK_NBLCK,1)
+                    if os.name == "nt":
+                        msvcrt.locking(self.stream.fileno(),msvcrt.LK_NBLCK,1)
+                    else:
+                        fcntl.flock(self.stream.fileno(),fcntl.LOCK_EX | fcntl.LOCK_NB)
                     break
                 except OSError as exc:
-                    if not windows_lock_busy(exc):
+                    busy = windows_lock_busy(exc) if os.name == "nt" else exc.errno in (errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK)
+                    if not busy:
                         raise
                     remaining=0 if deadline is None else deadline-time.monotonic()
                     if remaining<=0:
