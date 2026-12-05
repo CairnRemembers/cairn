@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import socket
 import struct
@@ -177,8 +178,11 @@ def test_spawn_flags_arguments_and_no_browser(monkeypatch,tmp_path):
     launcher.spawn_restart(123,37331)
     args=spawn.call_args.args[0];kw=spawn.call_args.kwargs
     assert args[1:]==['-X','utf8','-B','-m','cairn.desktop_launcher','--wait-restart','123','37331']
-    assert kw['creationflags'] & subprocess.CREATE_NO_WINDOW
-    assert kw['creationflags'] & subprocess.CREATE_NEW_PROCESS_GROUP
+    if os.name == 'nt':
+        assert kw['creationflags'] & subprocess.CREATE_NO_WINDOW
+        assert kw['creationflags'] & subprocess.CREATE_NEW_PROCESS_GROUP
+    else:
+        assert kw['start_new_session'] is True
     launcher.start_dashboard(37331)
     assert spawn.call_args.args[0][-4:]==['cairn','dashboard','--port=37331','--no-browser']
 

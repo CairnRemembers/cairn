@@ -3,6 +3,7 @@ import ctypes
 from ctypes import wintypes as w
 import hashlib
 from html.parser import HTMLParser
+import os
 from pathlib import Path
 import subprocess
 from types import SimpleNamespace
@@ -95,6 +96,8 @@ for (const [search,hash,expected] of [
 
 @pytest.fixture
 def dwm(monkeypatch):
+    if os.name != 'nt':
+        pytest.skip('Windows DWM titlebar API')
     rows=[(101,42,True),(102,77,True),(103,42,False)]
     user=SimpleNamespace(EnumWindows=MagicMock(),IsWindowVisible=MagicMock(),
                          GetWindowThreadProcessId=MagicMock())
@@ -144,6 +147,7 @@ def test_dwm_unsupported_attributes_fail_open(dwm):
     assert api.DwmSetWindowAttribute.call_count==3 and seen=={101}
 
 
+@pytest.mark.skipif(os.name != 'nt', reason='Windows DWM titlebar API')
 def test_dwm_library_failure_is_optional(monkeypatch):
     monkeypatch.setattr(launcher.ctypes,'WinDLL',MagicMock(side_effect=OSError('unsupported')))
     launcher.style_app_windows(42,set())

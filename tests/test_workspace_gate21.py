@@ -137,6 +137,8 @@ def test_real_backend_reuses_free_preferred_port_across_clean_starts(tmp_path, m
             assert result['child']['workspace_url']=='http://127.0.0.1:'+str(port)
             assert controller.stop()['state']=='STOPPED'
         with socket.socket() as occupied:
+            if os.name != 'nt':
+                occupied.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             occupied.bind(('127.0.0.1',port));occupied.listen()
             offer=controller.preview()
             result=controller.confirm({k:offer[k] for k in ('generation','nonce')}|{'intent':'quick'})
