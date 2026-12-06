@@ -208,11 +208,11 @@ def test_release_metadata_and_cli_aliases():
     import tomllib
     project = tomllib.loads((ROOT / 'pyproject.toml').read_text(encoding='utf-8'))['project']
     registry = json.loads((ROOT / 'server.json').read_text(encoding='utf-8'))
-    assert project['version'] == registry['version'] == '0.4.0'
+    assert project['version'] == registry['version'] == '0.4.1'
     assert project['scripts']['cairn'] == project['scripts']['cairn-remembers'] == 'cairn.__main__:main'
     package, = registry['packages']
     assert package['identifier'] == project['name'] == 'cairn-remembers'
-    assert package['version'] == '0.4.0' and package['transport']['type'] == 'stdio'
+    assert package['version'] == '0.4.1' and package['transport']['type'] == 'stdio'
     assert package['packageArguments'] == [{'type': 'positional', 'value': 'mcp'}]
     assert json.loads((ROOT / 'glama.json').read_text(encoding='utf-8'))['maintainers']
 
@@ -233,8 +233,8 @@ def test_complete_workspace_and_desktop_assets_in_both_archives(archives):
             assert files.get(name) == data, name
     from email.parser import BytesParser
     metadata = next(data for name, data in wheel.items() if name.endswith('.dist-info/METADATA'))
-    assert BytesParser().parsebytes(metadata)['Version'] == '0.4.0'
-    assert BytesParser().parsebytes(sdist['PKG-INFO'])['Version'] == '0.4.0'
+    assert BytesParser().parsebytes(metadata)['Version'] == '0.4.1'
+    assert BytesParser().parsebytes(sdist['PKG-INFO'])['Version'] == '0.4.1'
     entries = next(data for name, data in wheel.items() if name.endswith('.dist-info/entry_points.txt'))
     from configparser import ConfigParser
     config = ConfigParser(); config.read_string(entries.decode('utf-8'))
@@ -251,7 +251,7 @@ def test_font_attribution_and_removed_assets(archives):
         assert files[font] == expected
         assert 'cairn/assets/restart-cairn.ico' not in files
     notice = (ROOT / 'NOTICE').read_bytes()
-    assert b'https://github.com/CairnRemembers/cairn/blob/v0.4.0/LICENSE_GUIDE.md' in notice
+    assert b'https://github.com/CairnRemembers/cairn/blob/v0.4.1/LICENSE_GUIDE.md' in notice
     assert b'Space Mono Regular' in notice and font.encode() in notice
     assert sdist['NOTICE'] == notice
     assert next(data for name, data in wheel.items() if name.endswith('.dist-info/licenses/NOTICE')) == notice

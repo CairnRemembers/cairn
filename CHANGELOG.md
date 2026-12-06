@@ -1,8 +1,20 @@
 # Changelog
 
-All notable changes to Cairn (`cairn-remembers` on PyPI). Versions follow
+All notable changes to Cairn Remembers (`cairn-remembers` on PyPI). Versions follow
 [Semantic Versioning](https://semver.org/). Each version is licensed under the
 Business Source License 1.1 — see [LICENSE](LICENSE).
+
+## [0.4.1] — 2026-12-05
+
+**Docs, metadata, and Official MCP Registry sync — no Python code or runtime changes since 0.4.0.**
+Existing `0.4.0` users do not need to upgrade unless they want the updated package metadata.
+
+### Changed
+- Aligned package metadata (`pyproject.toml`), Official MCP Registry manifest (`server.json`),
+  `README.md`, and `docs/inside-cairn/README.md` under the **Cairn Remembers** brand with
+  updated keywords and unified cross-surface positioning.
+- Added the Workspace preview banner, a 30-second cross-AI recall walkthrough, and a
+  beginner-to-pro daily habits guide to `README.md` (included in the PyPI distribution).
 
 ## [0.4.0] — 2026-12-04
 
