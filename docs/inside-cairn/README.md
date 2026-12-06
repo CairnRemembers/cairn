@@ -1,4 +1,4 @@
-# Inside Cairn
+# Inside Cairn Remembers
 
 Keep useful work within reach. Cairn stores notes and decisions in a local vault that you and your connected AI tools can read and add to. Each AI keeps its own memory and context. These demos show the optional dashboard for exploring that record.
 
@@ -70,4 +70,4 @@ Import supported ChatGPT, Claude or Gemini exports to bring earlier conversation
 
 ## Get Cairn
 
-Install Cairn, connect a compatible app, then ask its assistant to save and read a test note. Follow the [setup guide for release 0.4.0](https://github.com/CairnRemembers/cairn/blob/v0.4.0/QUICKSTART.md). The dashboard, search by meaning and automatic capture are optional, separate setup steps.
+Install Cairn, connect a compatible app, then ask its assistant to save and read a test note. Follow the [setup guide for release 0.4.1](https://github.com/CairnRemembers/cairn/blob/v0.4.1/QUICKSTART.md). The dashboard, search by meaning and automatic capture are optional, separate setup steps.

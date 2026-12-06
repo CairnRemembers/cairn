@@ -4,14 +4,27 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "cairn-remembers"
-version = "0.4.0"
-description = "Local-first, sovereign memory for AI agents — your memory, across any model."
+version = "0.4.1"
+description = "Shared local-first memory for Claude, Codex and Gemini via MCP/CLI, plus a multi-agent Workspace."
 readme = "README.md"
 license = "BUSL-1.1"
 license-files = ["LICENSE", "NOTICE"]
 requires-python = ">=3.11"
 authors = [{ name = "James Wescott Maitland IV", email = "licensing@cairnremembers.com" }]
-keywords = ["memory", "ai-agents", "mcp", "local-first", "llm", "knowledge", "sqlite"]
+keywords = [
+    "mcp",
+    "mcp-server",
+    "ai-memory",
+    "local-first",
+    "sqlite",
+    "claude-code",
+    "codex",
+    "gemini",
+    "multi-agent",
+    "ai-agents",
+    "knowledge-graph",
+    "cairn-remembers",
+]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
@@ -33,10 +46,10 @@ dependencies = [
 Homepage = "https://cairnremembers.com"
 Repository = "https://github.com/CairnRemembers/cairn"
 Issues = "https://github.com/CairnRemembers/cairn/issues"
-Changelog = "https://github.com/CairnRemembers/cairn/blob/v0.4.0/CHANGELOG.md"
+Changelog = "https://github.com/CairnRemembers/cairn/blob/v0.4.1/CHANGELOG.md"
 
 [project.optional-dependencies]
-# the semantic embedder (first run downloads ~80 MB all-MiniLM-L6-v2 from HF).
+# the semantic embedder (first run downloads ~90 MB all-MiniLM-L6-v2 from HF).
 # The SentenceTransformer.encode() API is stable across majors; <6 caps the next.
 embeddings = [
     "sentence-transformers>=2.2.0,<6",

@@ -68,8 +68,8 @@ repeats it, and adding another AI account later does **not** need a re-install.
   `python -m cairn setup`, which shows status). If a harness already has an answer
   recorded — yes *or* no — **do not raise it again.** The human reopens it themselves.
 - **If unanswered, explain the choice plainly, then ask.** Ambient capture means every
-  session automatically writes its conversation into their local vault. Nothing leaves
-  their machine. **Recommended** — it's the memory doing its job.
+  session automatically writes its conversation into their local vault. Your vault stays local
+  (no Cairn cloud or telemetry). **Recommended** — it's the memory doing its job.
 - **On their yes, run the one crowned command — in the terminal, not the chat:**
 
 ```
@@ -115,7 +115,7 @@ has its own one-time wire — full walk-throughs in [QUICKSTART.md](QUICKSTART.m
 - **Codex:** the `[mcp_servers.cairn]` block in `~/.codex/config.toml`, plus the memory
   protocol in `~/.codex/AGENTS.md` — **append to an existing AGENTS.md; never replace
   what's there** ([QUICKSTART §6](QUICKSTART.md#6--use-cairn-from-codex)).
-- **Claude Desktop / Cursor / Antigravity / any MCP client:** an MCP entry in that
+- **Claude Desktop / Antigravity / any local MCP client:** an MCP entry in that
   client's own config pointing at `python -X utf8 -m cairn mcp` (the MCP-client note in
   [QUICKSTART.md](QUICKSTART.md)).
 
@@ -240,7 +240,7 @@ room. If you're running there:
 
 ## Step 6 — don't break the laws
 
-- **Local-first** — nothing leaves the machine.
+- **Local-first** — the vault stays local (no Cairn cloud or telemetry).
 - **Append-only** — `void`, never delete.
 - **Don't recreate what `doctor` marked ✓.**
 - **Never modify Cairn's own code** unless the owner explicitly asks in this chat.

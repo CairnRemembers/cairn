@@ -1,21 +1,23 @@
-# Cairn — Field Manual
+# Cairn Remembers — Field Manual
 
 > **The complete human manual.** New here? The [README](README.md) gets you running in
 > ~5 minutes; this is the deep reference for when you want every option and fix.
 
 > **Build knowledge. Leave signals.**
-> Tools for modern explorers. Local-first episodic memory for you and your AI.
+> Tools for modern explorers. Local-first memory for you and your AI.
 
 A cairn is a stack of stones that marks a trail for whoever comes next. This one
 marks the trail of your *thinking* — every decision, dead end, and reason becomes
-a node you (and any model) can find again, across sessions and across model
-generations. **Nothing leaves your machine.**
+a node you (and any connected model) can find again, across sessions and across model
+generations. **Your vault stays local** (no Cairn cloud, no account, no telemetry; cloud
+AI models still receive the prompts and retrieved notes you send them, while a fully local
+model and tool setup keeps everything on your machine).
 
 ---
 
 ## Before you set out
 - **Python 3.11+** — check with `python --version`
-- ~**1.5 GB** free disk — mostly PyTorch (the CPU build; the installer avoids the multi-GB CUDA stack). The ~80 MB embedder model downloads once, on first use
+- ~**1.5 GB** free disk — mostly PyTorch (the CPU build; the installer avoids the multi-GB CUDA stack). The ~90 MB default embedder model downloads once, on first use
 - **Windows:** if any output looks garbled, prefix commands with `python -X utf8 -m cairn …`
   (the console needs UTF-8 to print Cairn's maps). The installer already does this for you.
 
@@ -120,7 +122,7 @@ doctor` flags a conflict. Reverse anytime: `cairn disconnect [--global]`.
 - Pause everywhere: `cairn capture off` (resume: `cairn capture on`).
 - Secrets are scrubbed before write (append-only, fail-closed).
 
-> Using **Claude Desktop / Cursor / any MCP client**? Point your client's MCP config
+> Using **Claude Desktop or any other local MCP client**? Point your client's MCP config
 > at `python -m cairn mcp` — command = the Python your install used, args =
 > `-X utf8 -m cairn mcp` — and you get all nine as native tools — `cairn_orient /
 > fetch / search / recent / read / logs / wander / note / project_review`. Same shape as the Codex
@@ -390,7 +392,7 @@ Open Garden at `127.0.0.1`, as above. Workspace runs only on that origin, and fr
 `localhost` it asks you to switch.
 
 > **Platform:** Cairn Workspace is tested on Windows. macOS/Linux support is partial
-> in 0.4.0.
+> in 0.4.x (first shipped in 0.4.0).
 
 **First run.** The Living Stones card lists the engine CLIs Cairn found (`claude`,
 `codex`, `gemini`, with versions — a missing one says *not installed*), lets you tick
@@ -502,7 +504,7 @@ To back up Cairn, copy `~/.cairn/`. To move machines, copy it across. That's the
 ---
 
 ## The laws
-**Local-first** (nothing leaves this machine) · **append-only** (memories are
+**Local-first** (your vault stays local — no Cairn cloud, no telemetry) · **append-only** (memories are
 voided, never deleted) · **model-agnostic** · **stdlib + numpy** (everything else is an
 optional extra).
 
