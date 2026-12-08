@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import sys
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -118,11 +119,14 @@ def test_read_and_strict_enrollment_stay_single_link(tmp_path):
 
 
 def test_hardlinked_real_bundle_starts_serves_module_and_stops(tmp_path):
+    cache = tmp_path/'cache'
+    shutil.copytree(host.BUNDLE, cache)
     root = tmp_path/'package'; root.mkdir()
     manifest = json.loads((host.BUNDLE/'workspace-manifest.json').read_bytes())
     for name in [*manifest['files'], 'workspace-manifest.json']:
         target = root/name; target.parent.mkdir(parents=True, exist_ok=True)
-        os.link(host.BUNDLE/name, target)
+        os.link(cache/name, target)
+        assert (cache/name).stat().st_nlink == target.stat().st_nlink == 2
     home = tmp_path/'home'; home.mkdir(); project = tmp_path/'project'; project.mkdir()
     control, backend, _ = host.construct('http://127.0.0.1:7331', bundle=root, home=home, mode='everyday')
     backend.everyday_setup.discover = lambda: []
