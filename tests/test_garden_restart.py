@@ -268,7 +268,7 @@ def test_workspace_snippet_remains_exact():
     source=Path(garden.__file__).read_text(encoding='utf-8')
     start=source.index('function mountWorkspaceControls() {')
     end=source.index('\nasync function openNode(',start)
-    assert hashlib.sha256(source[start:end].encode()).hexdigest()=='81836512e140715005688d160265a63ce97b83cedbe0f41981e8118ec8a7ea1b'
+    assert hashlib.sha256(source[start:end].encode()).hexdigest()=='bda090e0e2988f6bcaf0a7ab823583635c5028e7b23411d9528ae28a9d976966'
 
 def test_actual_dashboard_shutdown_with_open_event_stream(tmp_path,monkeypatch):
     import os
@@ -384,7 +384,7 @@ def test_browser_restart_confirmation_cancel_and_fresh_instance(tmp_path,monkeyp
     monkeypatch.setenv('HOME',str(tmp_path));monkeypatch.setenv('USERPROFILE',str(tmp_path))
     (tmp_path/'.cairn').mkdir()
     vault=Vault(db_path=tmp_path/'.cairn/cairn.db')
-    monkeypatch.setattr(garden,'_register_everyday_ade',lambda app:None)
+    monkeypatch.setattr(garden,'_register_everyday_ade',lambda app, origin:None)
     app=FastAPI()
     sock=socket.socket();sock.bind(('127.0.0.1',0));port=sock.getsockname()[1]
     app.state.garden_origin='http://127.0.0.1:'+str(port)

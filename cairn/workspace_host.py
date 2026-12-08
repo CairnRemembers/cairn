@@ -7,6 +7,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 import sys
 import stat
 import threading
@@ -15,6 +16,34 @@ from urllib.parse import urlsplit
 
 BUNDLE = Path(__file__).parent / 'assets/workspace/1.5.0'
 DEFAULT_WORKSPACE_PORT = 56306
+
+REASONS = {
+    'workspace_settings': 'Workspace mode settings are missing or not valid. Check them, then restart the dashboard.',
+    'workspace_missing': 'Workspace files are missing. Repair the Cairn installation, then restart the dashboard.',
+    'workspace_changed': 'Workspace files are mixed or damaged. Repair the Cairn installation, then restart the dashboard.',
+    'workspace_linked': 'Workspace cannot load through a linked folder or unsupported linked file. Use a regular installation folder, then restart the dashboard.',
+    'workspace_access': 'Workspace files could not be read. Check local file access, then restart the dashboard.',
+    'workspace_unavailable': 'Workspace could not initialize. Run cairn doctor for local checks, then restart the dashboard.',
+}
+
+
+class WorkspaceError(ValueError):
+    def __init__(self, message, reason='workspace_changed'):
+        super().__init__(message)
+        self.reason = reason
+
+
+def failure(exc=None):
+    reason = exc.reason if isinstance(exc, WorkspaceError) else (
+        'workspace_missing' if isinstance(exc, FileNotFoundError) else
+        'workspace_access' if isinstance(exc, PermissionError) else
+        'workspace_changed' if isinstance(exc, (ValueError, KeyError, TypeError)) else 'workspace_unavailable')
+    return {'state': 'UNAVAILABLE', 'reason': reason, 'detail': REASONS[reason]}
+
+
+class Unavailable:
+    controller = None
+    def __init__(self, problem): self.problem = problem
 
 
 def preferred_workspace_port():
@@ -30,7 +59,8 @@ def preferred_workspace_port():
         try:
             probe.bind(('127.0.0.1', DEFAULT_WORKSPACE_PORT))
         except OSError as exc:
-            if exc.errno == errno.EADDRINUSE or getattr(exc, 'winerror', None) == 10048:
+            if (exc.errno == errno.EADDRINUSE or getattr(exc, 'winerror', None) == 10048
+                    or os.name == 'nt' and getattr(exc, 'winerror', None) == 10013):
                 return 0
             raise
     return DEFAULT_WORKSPACE_PORT
@@ -46,18 +76,20 @@ def hosted_backend(backend_type, directory, garden_origin):
 
 
 
-def read(path, limit=8 << 20):
+def read(path, limit=8 << 20, *, allow_hardlinks=False):
     path = Path(path)
     if not path.is_absolute() or '..' in path.parts: raise ValueError('Invalid bundle path')
     for p in (path, *path.parents):
         st = p.lstat()
         if p.is_symlink() or getattr(st, 'st_file_attributes', 0) & 0x400:
-            raise ValueError('Linked bundle path')
+            raise WorkspaceError('Linked bundle path', 'workspace_linked')
     with path.open('rb') as stream:
         before = os.fstat(stream.fileno()); raw = stream.read(limit + 1); after = os.fstat(stream.fileno())
     key = lambda s: (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns)
-    if not stat.S_ISREG(before.st_mode) or len(raw) > limit or before.st_nlink != 1 or key(before) != key(after) or key(after) != key(path.stat()):
-        raise ValueError('Bundle changed')
+    if before.st_nlink != 1 and not allow_hardlinks:
+        raise WorkspaceError('Linked bundle file', 'workspace_linked')
+    if not stat.S_ISREG(before.st_mode) or len(raw) > limit or key(before) != key(after) or key(after) != key(path.stat()):
+        raise WorkspaceError('Bundle changed')
     return raw
 
 
@@ -68,28 +100,48 @@ class Loader:
         self.modules = {}
         self.lock = threading.RLock()
         self.prefix = '_cairn_workspace_' + hashlib.sha256(str(self.root).encode()).hexdigest()[:16]
-        release = json.loads(read(self.root/'release.json', 1024))
+        # Everyday package files may be hardlinked by installers. The local
+        # manifest detects mixed payloads; it is not an external trust anchor.
+        release = json.loads(read(self.root/'release.json', 1024, allow_hardlinks=True))
         if release != {'schema':'ade-release/1','version':'1.5.0'}: raise ValueError('Wrong workspace release')
         # Generated during Phase 2B from the reviewed payload allowlist.
-        manifest = json.loads(read(self.root/'workspace-manifest.json', 1 << 20))
+        manifest = json.loads(read(self.root/'workspace-manifest.json', 1 << 20, allow_hardlinks=True))
         if manifest.get('schema') != 'cairn-workspace-bundle/1': raise ValueError('Missing bundle manifest')
         self.sources = {}
         for name, descriptor in manifest['files'].items():
             p = Path(name)
             if p.is_absolute() or '..' in p.parts or '\\' in name: raise ValueError('Invalid bundle entry')
-            raw = read(self.root/p)
+            raw = read(self.root/p, allow_hardlinks=True)
             if descriptor != {'bytes':len(raw),'sha256':hashlib.sha256(raw).hexdigest()}:
                 raise ValueError('Bundle pin differs')
             self.sources[name] = raw
-        actual = {p.relative_to(self.root).as_posix() for p in self.root.rglob('*') if p.is_file()}
         # pip normally compiles package-data Python files. These cache files are
         # never imported: load() executes only hash-verified source bytes below.
         # Permit only cache names for listed sources and this interpreter.
-        caches = {Path(importlib.util.cache_from_source(name, optimization=opt)).as_posix()
+        caches = {(Path(name).parent / '__pycache__' /
+                   (Path(name).stem + '.' + sys.implementation.cache_tag + opt + '.pyc')).as_posix()
                   for name in self.sources if name.endswith('.py')
-                  for opt in ('', '1', '2')}
-        if actual - caches != set(self.sources) | {'workspace-manifest.json'}:
-            raise ValueError('Unexpected bundle file')
+                  for opt in ('', '.opt-1', '.opt-2')}
+        expected = set(self.sources) | {'workspace-manifest.json'}
+        directories = {p.as_posix() for name in expected | caches for p in Path(name).parents if p != Path('.')}
+        foreign = {str(Path(name).parent / '__pycache__' / Path(name).stem).replace('\\', '/')
+                   for name in self.sources if name.endswith('.py')}
+        actual = set()
+        for path in self.root.rglob('*'):
+            name = path.relative_to(self.root).as_posix(); info = path.lstat()
+            if path.is_symlink() or getattr(info, 'st_file_attributes', 0) & 0x400:
+                raise WorkspaceError('Linked bundle path', 'workspace_linked')
+            if stat.S_ISDIR(info.st_mode):
+                if name not in directories: raise WorkspaceError('Unexpected bundle directory')
+                continue
+            if not stat.S_ISREG(info.st_mode): raise WorkspaceError('Unexpected bundle file')
+            if name in expected:
+                actual.add(name); continue
+            match = re.fullmatch(r'(.+)\.(cpython-[0-9]+t?)(?:\.opt-[12])?\.pyc', name)
+            ignored = (name in caches or match and match[1] in foreign and match[2] != sys.implementation.cache_tag
+                       or path.name in {'.DS_Store', 'Thumbs.db', 'desktop.ini'})
+            if not ignored or info.st_nlink != 1: raise WorkspaceError('Unexpected bundle file')
+        if actual != expected: raise WorkspaceError('Unexpected bundle file')
         self.names = {}
         for name in self.sources:
             p = Path(name)
@@ -136,12 +188,15 @@ def construct(garden_origin, *, bundle=BUNDLE, home=None, mode=None):
     garden_origin = origin(garden_origin)
     home = Path.home() if home is None else Path(home)
     mode = os.environ.get('CAIRN_WORKSPACE_MODE','everyday') if mode is None else mode
-    if mode not in ('everyday','strict'): raise ValueError('Unknown workspace mode')
+    if mode not in ('everyday','strict'): raise WorkspaceError('Unknown workspace mode', 'workspace_settings')
     if mode == 'strict':
         # Explicit local opt-in, never a fallback from an unavailable bundle.
-        config = json.loads(read(home/'.cairn/workspace-strict.json', 32768))
-        if set(config) != {'root','manifest_sha256','freeze_sha256','control_sha256','entry_sha256'}:
-            raise ValueError('Invalid strict enrollment')
+        try:
+            config = json.loads(read(home/'.cairn/workspace-strict.json', 32768))
+        except (FileNotFoundError, json.JSONDecodeError) as exc:
+            raise WorkspaceError('Missing or invalid strict enrollment', 'workspace_settings') from exc
+        if type(config) is not dict or set(config) != {'root','manifest_sha256','freeze_sha256','control_sha256','entry_sha256'}:
+            raise WorkspaceError('Invalid strict enrollment', 'workspace_settings')
         root = Path(config['root']); raw = read(root/'garden_control.py')
         if hashlib.sha256(raw).hexdigest() != config['control_sha256']: raise ValueError('Strict controller changed')
         control = types.ModuleType('_cairn_strict_control'); control.__file__ = str(root/'garden_control.py')
@@ -164,7 +219,8 @@ def construct(garden_origin, *, bundle=BUNDLE, home=None, mode=None):
 
 
 def status(adapter, garden_origin):
-    if adapter is None: return {'state':'UNAVAILABLE','reason':'workspace_unavailable'}
+    if isinstance(adapter, Unavailable): return dict(adapter.problem)
+    if adapter is None: return failure()
     try:
         value = adapter.controller.status()
         state = value['state']
@@ -178,7 +234,25 @@ def status(adapter, garden_origin):
             result.update(url=url,workspace_url=url,child=child)
         return result
     except (KeyError,TypeError,ValueError,OSError,AttributeError):
-        return {'state':'UNAVAILABLE','reason':'workspace_unavailable'}
+        return failure()
+
+
+def check_install(*, bundle=BUNDLE, home=None, mode=None):
+    """Use the startup check without creating stores or starting a child."""
+    backend = None
+    try:
+        _, backend, _ = construct('http://127.0.0.1:7331', bundle=bundle, home=home, mode=mode)
+        result = {'state': 'AVAILABLE', 'reason': 'workspace_ready', 'detail': 'Workspace package checks passed; no workspace was started.'}
+    except Exception as exc:
+        result = failure(exc)
+    finally:
+        if backend is not None:
+            try:
+                close = getattr(backend, 'close_owner', None)
+                if close is not None: close()
+            except Exception as exc:
+                result = failure(exc)
+    return result
 
 
 def register(app, garden_origin):
@@ -188,13 +262,17 @@ def register(app, garden_origin):
     try:
         control, backend, script = construct(garden_origin)
         adapter = control.ASGIControl(control.Controller(backend,garden_origin)).mount(app)
-    except Exception:
+    except Exception as exc:
         if backend is not None:
             try: backend.close_owner()
             except Exception: pass
+        problem = failure(exc)
+        adapter = Unavailable(problem)
+        script = ('export function mountADEControls(root){root.textContent=' + json.dumps(problem['detail']) +
+                  ';root.setAttribute("role","alert");}').encode()
         @app.api_route('/api/ade/{path:path}',methods=['GET','POST','PUT','PATCH','DELETE','OPTIONS','HEAD'])
         async def unavailable(path: str):
-            return JSONResponse({'state':'UNAVAILABLE','error':'Workspace is unavailable.'},status_code=503)
+            return JSONResponse({**problem, 'error': problem['detail']},status_code=503)
     @app.get('/garden/ade-controls.mjs')
     async def controls_asset():
         return Response(script,media_type='text/javascript',headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'})

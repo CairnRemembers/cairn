@@ -23,6 +23,7 @@ class Stream:
         self.terminal = None
         self.failed = False
         self.reply = ''
+        self.denied = False
 
     def _identity(self, value):
         emitted = identifier(value)
@@ -79,8 +80,12 @@ class Stream:
                 step = value.get('step_update')
                 need(type(step) is dict and step.get('conversation_id') == self.native_id,
                      'Gemini step identity changed.')
+                # A failed tool (missing file, denied command) is not a failed
+                # turn: agy 1.5.25 reports ERROR and the model continues. Only
+                # the later result decides the outcome.
+                failed_tool = step.get('state') == 'ERROR' and step.get('step_type') == 'tool'
                 need(type(step.get('step_index')) is int and step['step_index'] >= 0
-                     and step.get('state') in ('ACTIVE', 'DONE'), 'Malformed Gemini step.')
+                     and (step.get('state') in ('ACTIVE', 'DONE') or failed_tool), 'Malformed Gemini step.')
                 # Final text comes solely from result.response. Tool output,
                 # thinking and partial deltas are never treated as a final.
                 return 'using_tool' if step.get('step_type') == 'tool' else None
@@ -89,8 +94,18 @@ class Stream:
                 need(type(result) is dict and result.get('conversation_id') == self.native_id,
                      'Gemini result identity changed.')
                 self.terminal = 'result'
+                # Evidence that headless agy refused a permission. It explains an
+                # empty answer; it never grants or retries the action.
+                denied = result.get('denied_actions')
+                self.denied = type(denied) is list and bool(denied)
                 self.failed |= result.get('status') != 'SUCCESS' or bool(result.get('error'))
-                if not self.failed: self._text(result.get('response'), append=False)
+                if not self.failed:
+                    response = result.get('response')
+                    # A successful permission-stop can omit final text. Admit
+                    # only this narrow empty form; all other text stays typed.
+                    if response is None and self.denied:
+                        response = ''
+                    self._text(response, append=False)
                 return None
         need(False, 'Unsupported Gemini stream event.')
 

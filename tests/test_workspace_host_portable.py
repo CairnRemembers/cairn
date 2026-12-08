@@ -34,7 +34,7 @@ class PortableTests(unittest.TestCase):
 
     def test_strict_requires_explicit_local_enrollment(self):
         with tempfile.TemporaryDirectory() as directory:
-            with self.assertRaises(FileNotFoundError):
+            with self.assertRaises(host.WorkspaceError):
                 host.construct('http://127.0.0.1:7331',home=Path(directory),mode='strict')
 
     def test_exact_loopback_origin(self):

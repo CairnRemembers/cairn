@@ -43,5 +43,5 @@ def test_bundle_inventory_and_garden_snippet():
     text = Path(garden.__file__).read_text(encoding='utf-8')
     start = text.index('function mountWorkspaceControls() {')
     end = text.index('\nasync function openNode(',start)
-    assert hashlib.sha256(text[start:end].encode()).hexdigest() == '81836512e140715005688d160265a63ce97b83cedbe0f41981e8118ec8a7ea1b'
-    assert "location.origin !== 'http://127.0.0.1:7331'" in text[start:end]
+    assert hashlib.sha256(text[start:end].encode()).hexdigest() == 'bda090e0e2988f6bcaf0a7ab823583635c5028e7b23411d9528ae28a9d976966'
+    assert "location.origin !== WORKSPACE_GARDEN_ORIGIN" in text[start:end]

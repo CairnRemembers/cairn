@@ -121,7 +121,7 @@ export function mountADEControls(root,{onStateChange=()=>{},onLeave=null,onTheme
  const actions=make('div','actions');actions.className='ade-actions';actions.append(start,confirm,stop,wide,popout,review);
  const more=make('details','more');more.className='ade-more';
  const summary=make('summary','summary','Details');
- const detail=make('p','detail','Closing a browser tab does not stop the workspace. Use Stop. It also stops when the dashboard server exits.');
+ const detail=make('p','detail','Closing a browser tab does not stop the workspace. Use Stop. It also stops when the dashboard server exits. To add or change project folders, stop the workspace, then choose Change setup.');
  const usage=make('p','usage');
  const preview=make('div','preview');
  more.append(summary,detail,usage,preview);title.append(version);
@@ -133,7 +133,11 @@ export function mountADEControls(root,{onStateChange=()=>{},onLeave=null,onTheme
  const buttons=value=>{for(const b of [start,confirm,stop,review])b.disabled=value;};
  const el=(tag,props={},...kids)=>{const e=document.createElement(tag);for(const [k,v] of Object.entries(props))if(k==='data')Object.assign(e.dataset,v);else if(k in e)e[k]=v;else e.setAttribute(k,v);e.append(...kids.filter(x=>x!==null&&x!==undefined&&x!==false));return e;};
  const strict=()=>setup?.mode==='strict';
- const needsSetup=()=>!!setup&&!strict()&&(!setup.configured||setupOpen);
+ // The server accepts setup changes only after a clean stop, so recovery is never held behind a save it would refuse.
+ const needsSetup=()=>!!setup&&!strict()&&lastState!=='UNCLEAN'&&(!setup.configured||setupOpen);
+ const isSaved=p=>!!setup?.workspaces.some(w=>w.path===p);
+ const unsaved=()=>folderList().some(p=>picked.has(p)!==isSaved(p));
+ const folderState=()=>!picked.size?'Tick at least one folder.':unsaved()?'Not saved yet. Start workspace saves your choice.':'Saved.';
  const folderList=()=>[...new Set([...(setup?.workspaces||[]).map(w=>w.path),...extra])];
  const engineText=e=>ENGINE_NAMES[e.id]+(e.installed?(e.version?' '+e.version:''):' · not installed');
  const engineTone=e=>!e.installed?'missing':e.available?'ready':'limited';
@@ -142,26 +146,27 @@ export function mountADEControls(root,{onStateChange=()=>{},onLeave=null,onTheme
   const idle=['STOPPED','UNCLEAN'].includes(lastState),show=!!setup&&idle&&(!offer||strict());
   card.hidden=!(show&&(needsSetup()||strict()));line.hidden=!(show&&card.hidden&&setup.configured&&!strict()&&!offer);root.dataset.setup=card.hidden?'':'open';
   // Rebuilt only when what it shows changes, so the 2.5-second status poll never steals focus from the folder box.
-  const key=JSON.stringify([setup,setupOpen,show,card.hidden,line.hidden,extra]);if(!show||key===renderSetup.key){renderSetup.key=show?key:null;gate();return;}renderSetup.key=key;
+  const key=JSON.stringify([setup,setupOpen,lastState,show,card.hidden,line.hidden,extra]);if(!show||key===renderSetup.key){renderSetup.key=show?key:null;gate();return;}renderSetup.key=key;
   const notes=setup.engines.filter(e=>e.installed&&e.note).map(e=>el('p',{className:'ade-update',data:{adeNote:e.id}},ENGINE_NAMES[e.id]+': '+e.note));
   if(!card.hidden){
    const engines=el('ul',{className:'ade-engines'},...setup.engines.map(e=>el('li',{className:'ade-engine',data:{tone:engineTone(e),engine:e.id},title:!e.installed?'Not found on this PC. Install it yourself if you want it; Cairn never downloads an engine.':e.available?'Ready for fresh chats'+(e.driver?' through '+e.driver:''):'Installed, but fresh chats cannot use it yet. Linked chats still work.'},el('i'),engineText(e),e.installed&&e.driver&&e.driver!==e.id?el('code',{},e.driver):null)));
    const none=!setup.engines.some(e=>e.installed);
    const stepEngines=el('li',{},el('strong',{},'Your AI engines'),el('small',{},none?'No engine was found on this PC. Install Claude Code, Codex or Gemini, then reload this page.':'Found on this PC. Cairn never downloads one.'),engines,...notes);
    if(strict()){card.replaceChildren(el('h4',{},'Strict start',el('span',{className:'ade-strict'},'Sealed')),el('p',{},'This install checks every start against its sealed record. Review before starting shows exactly what will run.'),el('ol',{className:'ade-steps'},stepEngines));gate();return;}
-   const boxes=el('div',{className:'ade-folders',role:'group','aria-label':'Project folders'},...folderList().map(p=>{const box=el('input',{type:'checkbox',value:p,checked:picked.has(p),data:{adeFolder:p}});box.addEventListener('change',()=>{box.checked?picked.add(p):picked.delete(p);gate();});return el('label',{title:p},box,el('span',{},p));}));
+   const pending=el('small',{role:'status',data:{ade:'folder-state'}},folderState());
+   const boxes=el('div',{className:'ade-folders',role:'group','aria-label':'Project folders'},...folderList().map(p=>{const box=el('input',{type:'checkbox',value:p,checked:picked.has(p),data:{adeFolder:p}});box.addEventListener('change',()=>{box.checked?picked.add(p):picked.delete(p);pending.textContent=folderState();gate();});return el('label',{title:p},box,el('span',{},p),isSaved(p)?null:el('em',{data:{adePending:p}},'not saved yet'));}));
    const input=el('input',{type:'text',value:typed,placeholder:'Paste a folder path, for example C:\\Projects\\my-site',spellcheck:false,autocomplete:'off','aria-label':'Folder path to allow',data:{ade:'folder-path'}});
    const add=el('button',{type:'button',data:{ade:'folder-add'}},'Add folder');
    const hint=el('small',{className:'ade-folder-hint',role:'status'});
    input.addEventListener('input',()=>{typed=input.value;add.disabled=!typed.trim();hint.textContent='';});add.disabled=!typed.trim();
    input.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();add.click();}});
    add.addEventListener('click',()=>{const p=typed.trim();if(!absolutePath(p)){hint.textContent='Use the full path of a folder on this PC.';return;}typed='';if(!folderList().includes(p))extra=[...extra,p];picked.add(p);renderSetup();card.querySelector('[data-ade=folder-path]')?.focus();});
-   const stepFolders=el('li',{},el('strong',{},'Project folder'),el('small',{},'Fresh chats work only inside the folders you tick.'),boxes,el('div',{className:'ade-add'},input,add),hint);
+   const stepFolders=el('li',{},el('strong',{},'Project folder'),el('small',{},'Fresh chats and linked chats work only inside the folders you tick.'),boxes,el('div',{className:'ade-add'},input,add),hint,pending);
    const stepConsent=el('li',{},el('strong',{},'What Start means'),el('small',{},'Pressing Start workspace agrees to this:'),el('ul',{className:'ade-consent',data:{adeConsent:String(setup.consent.version)}},...setup.consent.text.split(/;\s*/).map(t=>t.trim()).filter(Boolean).map(t=>el('li',{},t.replace(/^./,c=>c.toUpperCase()).replace(/[^.!?]$/,c=>c+'.')))));
    card.replaceChildren(el('h4',{},setup.configured?'Your setup':'Set up in a minute'),el('p',{},setup.configured?'Change what this workspace may use, then start.':'Three quick checks, then one click to start.'),el('ol',{className:'ade-steps'},stepEngines,stepFolders,stepConsent),...(setup.configured?[el('button',{type:'button',className:'ade-textlink',data:{ade:'setup-close'},onclick:()=>{setupOpen=false;extra=[];picked=new Set(setup.workspaces.map(w=>w.path));renderSetup();}},'Keep current setup')]:[]));
   }
   if(!line.hidden){const folders=setup.workspaces.map(w=>leaf(w.path));
-   line.replaceChildren(setup.engines.filter(e=>e.installed).map(engineText).join(' · ')+(folders.length?' · Folder'+(folders.length>1?'s':'')+': '+folders.join(', '):'')+' ',el('button',{type:'button',data:{ade:'setup-open'},onclick:()=>{setupOpen=true;renderSetup();}},'Change setup'),...notes);
+   line.replaceChildren(setup.engines.filter(e=>e.installed).map(engineText).join(' · ')+(folders.length?' · Folder'+(folders.length>1?'s':'')+': '+folders.join(', '):'')+' ',lastState==='UNCLEAN'?'· Review recovery first. If Stop cannot finish, restart the dashboard before changing folders.':el('button',{type:'button',data:{ade:'setup-open'},onclick:()=>{setupOpen=true;renderSetup();}},'Change setup'),...notes);
    line.title=setup.workspaces.map(w=>w.path).join('\n');}
   gate();
  }
@@ -196,7 +201,7 @@ export function mountADEControls(root,{onStateChange=()=>{},onLeave=null,onTheme
  }
  async function startClicked(){
   if(needsSetup()&&!await saveSetup())return;
-  action('/api/ade/preview',{},!strict());
+  return action('/api/ade/preview',{},!strict());
  }
  // The running workspace's checked address, or null: never a stopped workspace's retained one.
  const popUrl=()=>lastStatus?.state==='RUNNING'&&lastStatus.child?.health?.state!=='UNCLEAN'?workspaceUrl(lastStatus.child?.workspace_url):null;

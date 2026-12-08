@@ -13,6 +13,7 @@ import json
 import re
 from pathlib import Path
 import sqlite3
+import subprocess
 import threading
 import time
 import uuid
@@ -244,10 +245,21 @@ class Runtime:
                     if item is not None: self.trust.view(item, value.get('serving_model'))
                 self.contexts[sid] = dict(value)
 
+    def blocker(self, db, mid, sid):
+        """The earlier delivery that is holding this saved message, if any."""
+        row = db.execute('SELECT d.message_id,e.state FROM slot_deliveries d '
+            'JOIN slot_events e ON e.id=(SELECT max(id) FROM slot_events WHERE message_id=d.message_id AND slot_id=d.slot_id) '
+            'WHERE d.slot_id=? AND e.state NOT IN (' + ','.join('?' * len(store.TERMINAL)) + ') ORDER BY d.rowid LIMIT 1',
+            (sid, *sorted(store.TERMINAL))).fetchone()
+        return row[0] if row and row[0] != mid and row[1] in ('DELIVERY_UNKNOWN', 'SOURCE_CONFLICT', 'TURN_FINISHED') else None
+
     def diagnostics(self, db, mid, sid, provider):
+        if self.everyday_mode and store.state(db, mid, sid) == 'SAVED':
+            held = self.blocker(db, mid, sid)
+            if held: return {**managed.diagnostic(provider, 'blocked_by_earlier'), 'blocked_by': held}
         for (raw,) in db.execute('SELECT evidence FROM slot_events WHERE message_id=? AND slot_id=? ORDER BY id DESC', (mid, sid)):
             code = json.loads(raw).get('error_code')
-            if code in ('auth_expired', 'cli_error'): return managed.diagnostic(provider, code)
+            if code in managed.ERROR_CODES: return managed.diagnostic(provider, code)
         return managed.diagnostic(provider, None)
 
     def history(self, room_id, after=0):
@@ -403,6 +415,13 @@ class Runtime:
             need(not cancellation.is_set(), 'This turn was cancelled before launch.')
             yield
 
+    def refuse(self, db, mid, sid, provider, exc, default):
+        """Nothing was launched: end this delivery and release its slot's queue."""
+        code = getattr(exc, 'code', 'unavailable')
+        store.transition(db, mid, sid, 'UNAVAILABLE' if code == 'unavailable' else 'NOT_SENT',
+            {'reason': 'pre_intent_refused', 'refusal_code': code, 'automatic_retry': False,
+             **managed.diagnostic(provider, getattr(exc, 'error_code', None) or default)})
+
     @operation('native')
     def dispatch_one(self, mid, sid):
         identifier(mid); identifier(sid)
@@ -418,7 +437,13 @@ class Runtime:
                 with self.connection() as db:
                     frozen = request.load_frozen(db, mid)
                 if frozen and (frozen['slots'][sid]['mode'] == 'new_chat' or frozen['slots'][sid]['provider'] == 'codex'):
-                    self.binary_policy.refresh(frozen['slots'][sid]['provider'])
+                    provider = frozen['slots'][sid]['provider']
+                    try: self.binary_policy.refresh(provider)
+                    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                        with self.lock, self.connection(write=True, effect='dispatch_intent') as db:
+                            if (mid, sid) not in store.pending(db): return False
+                            self.refuse(db, mid, sid, provider, exc, 'cli_unverified')
+                        return True
             with self.lock, self.connection(write=True, effect='dispatch_intent') as db:
                 if (mid, sid) not in store.pending(db): return False
                 if not self.everyday_mode:
@@ -447,12 +472,11 @@ class Runtime:
                             model=item['snapshot']['model'], behavior=item['snapshot'], envelope=envelope,
                             access_level=item.get('access_level', 'read_only'),
                             **({'driver': self.binary_policy.driver(item['provider'])} if self.everyday_mode else {}))
-                except Refused as exc:
+                except (OSError, ValueError, subprocess.SubprocessError) as exc:
                     if not self.everyday_mode: raise
                     # Nothing was attempted: terminally release this slot's queue
-                    # without turning an expected admission refusal into a worker error.
-                    store.transition(db, mid, sid, 'UNAVAILABLE' if exc.code == 'unavailable' else 'NOT_SENT',
-                        {'reason': 'pre_intent_refused', 'refusal_code': exc.code, 'automatic_retry': False})
+                    # without turning an admission failure into a worker error.
+                    self.refuse(db, mid, sid, item['provider'], exc, 'not_ready')
                     return True
                 self.guard('dispatch_intent')
                 store.transition(db, mid, sid, 'DISPATCH_INTENT', {'native_id': command['native_id'] if command else item['binding']['native_id'],
@@ -479,14 +503,24 @@ class Runtime:
                     status, receipt = adapter.deliver(item['binding'], mid, envelope, effect_boundary=lambda: self.turn_boundary(cancellation))
                     need(status == 'QUEUED' and type(receipt) is dict)
             except Exception as exc:
-                status, receipt = 'DELIVERY_UNKNOWN', {'reason': type(exc).__name__, 'automatic_retry': False,
-                    **managed.diagnostic(item['provider'], 'cli_error')}
+                # A managed launch that provably never happened is not uncertain.
+                unsent = self.everyday_mode and getattr(exc, 'launched', True) is False
+                code = (('not_started' if unsent else 'turn_stopped') if self.cancelled.is_set() else
+                        getattr(exc, 'error_code', None) or ('cli_unverified' if unsent else 'cli_error'))
+                status, receipt = 'UNAVAILABLE' if unsent else 'DELIVERY_UNKNOWN', {
+                    'reason': type(exc).__name__, 'automatic_retry': False, **managed.diagnostic(item['provider'], code)}
             with self.lock, self.connection(write=True, effect='dispatch_receipt') as db:
                 # The owner may have cancelled while the subprocess exited or
                 # a late result arrived. A terminal cancellation always wins.
                 if store.state(db,mid,sid) in store.TERMINAL: return True
                 reply = receipt.pop('reply', '')
+                empty = receipt.pop('empty_reason', None) or 'no_reply'
                 store.transition(db, mid, sid, status, receipt)
+                if self.everyday_mode and status == 'TURN_FINISHED' and not (type(reply) is str and reply.strip()):
+                    # Finished, but there is no final to publish. End it visibly;
+                    # never invent text or leave an invisible hold on the slot.
+                    store.transition(db, mid, sid, 'INTERRUPTED', {'no_final': True, 'automatic_retry': False,
+                        **managed.diagnostic(item['provider'], empty)})
                 if self.everyday_mode and status == 'TURN_FINISHED' and type(reply) is str and reply.strip():
                     need(len(reply.encode()) <= 1048576)
                     # Local transport output is useful without inventing native

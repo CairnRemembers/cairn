@@ -4,6 +4,57 @@ All notable changes to Cairn Remembers (`cairn-remembers` on PyPI). Versions fol
 [Semantic Versioning](https://semver.org/). Each version is licensed under the
 Business Source License 1.1 — see [LICENSE](LICENSE).
 
+## [0.4.2] — 2026-12-07
+
+### Changed
+- Chats started in Workspace with Antigravity CLI (`agy`) receive guidance to use
+  available file tools and finish with a written answer when a check fails.
+  This does not approve commands, change permissions, or guarantee a reply.
+- **Ask Gemini to answer without commands** explicitly sends a new message in
+  the same conversation. An uncertain earlier turn must be unblocked first;
+  Workspace never automatically retries it.
+- Gemini setup explains the installed, signed-in CLI requirement and the explicit
+  **Edit files in project folder** choice required for fresh `agy` chats.
+- Each message to a chat started here with `agy`, including exact-chat resume,
+  sends Gemini a bounded list of relative project file/folder names, not file
+  contents. Names are untrusted data; links/junctions, common dependency/build/cache
+  folders and secret-looking names are excluded. Truncation and listing failures
+  are disclosed. Full limits and filtering caveats are in QUICKSTART.
+
+### Fixed
+- Workspace controls use the configured Garden port, including custom ports,
+  while retaining exact loopback-origin, Host and CSRF checks.
+- Concurrent status polling no longer turns a clean Workspace Stop into a false
+  unclean-stop warning. Unexpected child exits still report as unclean.
+- Gemini tool-step errors can be followed by a valid final reply; denied or empty
+  results end visibly without leaving the teammate's queue locked. A successful
+  permission-stop with missing/null response text keeps its permission diagnostic;
+  other malformed success responses remain refused.
+- Workspace distinguishes CLI verification, changed or hardlinked executables,
+  permission, cancellation, timeout and unreadable-output failures. Turns have a
+  15-minute limit and retain Cancel/Stop controls.
+- Later waiting messages link to the earlier unresolved turn's existing Unblock
+  control; navigation does not resend or dismiss either message.
+- Context meters use individual model-call measurements instead of billed turn
+  totals, invalidate incompatible samples, and label measurements from before
+  compaction. Missing evidence stays unknown; the last observed model identity
+  survives bounded transcript reads while Workspace keeps running.
+- Folder setup distinguishes staged and saved choices and explains recovery.
+  The Link-chat empty state names saved folders and explains filtering, loading
+  failures, and where to add a folder; discovery roots are unchanged.
+- Packaged Workspace accepts verified hardlinked payload files and narrow benign
+  installer artifacts, reports actionable startup reasons in the dashboard and
+  doctor, and chooses another port when Windows reserves the preferred one.
+
+### Known limitations
+- An automatically detected model downgrade can be lost after a full Workspace
+  restart when the model evidence is outside the bounded transcript tail. A later
+  turn is not guaranteed to restore it. User-selected trust tiers remain saved;
+  persistent automatic fallback evidence is deferred.
+- Project-name filtering is heuristic and may omit ordinary files, including
+  names beginning with `id_`; it is not a guarantee that every sensitive name
+  is recognized. Tightening this filter is deferred.
+
 ## [0.4.1] — 2026-12-05
 
 **Docs, metadata, and Official MCP Registry sync — no Python code or runtime changes since 0.4.0.**
@@ -118,6 +169,8 @@ Windows.
 ### Fixed
 - Every automatic writer honors the capture off-switch.
 
+[0.4.2]: https://github.com/CairnRemembers/cairn/compare/v0.4.1...v0.4.2
+[0.4.1]: https://github.com/CairnRemembers/cairn/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/CairnRemembers/cairn/compare/v0.3.4...v0.4.0
 [0.3.4]: https://github.com/CairnRemembers/cairn/compare/v0.3.3...v0.3.4
 [0.3.3]: https://github.com/CairnRemembers/cairn/compare/v0.3.2...v0.3.3

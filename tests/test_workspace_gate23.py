@@ -178,7 +178,7 @@ def test_pinned_workspace_snippet_is_unchanged():
     s=Path(garden.__file__).read_bytes()
     start=s.index(b'function mountWorkspaceControls() {')
     end=s.index(b'\nasync function openNode(',start)
-    assert hashlib.sha256(s[start:end]).hexdigest()=='81836512e140715005688d160265a63ce97b83cedbe0f41981e8118ec8a7ea1b'
+    assert hashlib.sha256(s[start:end]).hexdigest()=='bda090e0e2988f6bcaf0a7ab823583635c5028e7b23411d9528ae28a9d976966'
 
 def test_browser_header_and_direct_workspace_boot(tmp_path,monkeypatch):
     import os,shutil,socket,threading,time
@@ -191,14 +191,15 @@ def test_browser_header_and_direct_workspace_boot(tmp_path,monkeypatch):
     monkeypatch.setenv('HOME',str(tmp_path));monkeypatch.setenv('USERPROFILE',str(tmp_path))
     (tmp_path/'.cairn').mkdir()
     vault=Vault(db_path=tmp_path/'.cairn/cairn.db')
-    app=FastAPI();app.state.garden_origin='http://127.0.0.1:7331'
+    sock=socket.socket();sock.bind(('127.0.0.1',0));port=sock.getsockname()[1]
+    assert port != 7331
+    app=FastAPI();app.state.garden_origin='http://127.0.0.1:'+str(port)
     garden.register_garden(app,vault,lambda:'synthetic-header')
     @app.get('/assets/{path:path}')
     def assets(path:str):
         target=(launcher.ASSETS/path).resolve()
         assert target.is_relative_to(launcher.ASSETS.resolve())
         return FileResponse(target)
-    sock=socket.socket();sock.bind(('127.0.0.1',0));port=sock.getsockname()[1]
     server=uvicorn.Server(uvicorn.Config(app,log_level='error'));app.state.server=server
     thread=threading.Thread(target=lambda:server.run(sockets=[sock]),daemon=True);thread.start()
     js=r"""
@@ -210,16 +211,8 @@ const assert=require('node:assert/strict');const {chromium}=require(process.argv
   const page=await browser.newPage();const errors=[];
   page.on('pageerror',e=>errors.push(e.message));
   await page.addInitScript(()=>localStorage.setItem('cairn-toured','1'));
-  await page.route('http://127.0.0.1:7331/**',async route=>{
-   try{
-    const u=new URL(route.request().url());
-    const response=await route.fetch({url:process.argv[3]+u.pathname+u.search,
-      headers:{...route.request().headers(),host:'127.0.0.1:7331'}});
-    await route.fulfill({response});
-   }catch(e){if(!closing)throw e;}
-  });
   for(const suffix of ['?view=workspace','#workspace']){
-   await page.goto('http://127.0.0.1:7331/garden'+suffix);
+   await page.goto(process.argv[3]+'/garden'+suffix);
    await page.waitForFunction(()=>view==='workspace');
    const button=page.locator('header #way-workspace');
    assert.equal(await button.getAttribute('aria-pressed'),'true');

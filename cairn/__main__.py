@@ -2235,6 +2235,14 @@ def cmd_doctor(args: list[str]) -> None:
         line(OPT, "dashboard", "fastapi/uvicorn not installed (dashboard won't run)",
              'pip install "cairn-remembers[dashboard]"   ·   from source: pip install -e ".[dashboard]"')
 
+    # Same read-only package checks as Workspace startup; no child or stores.
+    from cairn.workspace_host import check_install
+    workspace = check_install()
+    if workspace['reason'] == 'workspace_unavailable':
+        workspace['detail'] = 'Workspace initialization failed. Check the local installation and mode settings, then restart the dashboard.'
+    line(OK if workspace['state'] == 'AVAILABLE' else BAD, 'Workspace',
+         workspace['detail'], None if workspace['state'] == 'AVAILABLE' else workspace['detail'])
+
     # embedder + model cache
     try:
         import sentence_transformers  # noqa

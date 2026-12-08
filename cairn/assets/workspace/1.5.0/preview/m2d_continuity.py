@@ -115,13 +115,32 @@ def finished_steps(values):
             or step == {'stage': 'writing', 'label': 'Editing files'}]
 
 
+def base_model(value):
+    # Claude names its long-window variant "model[1m]" in some events only.
+    return value.split('[', 1)[0] if type(value) is str else None
+
+
+def percent(used, window):
+    return round(100 * used / window, 1) if used is not None and window else None
+
+
 class Telemetry:
-    def __init__(self, provider, initial=None):
-        self.provider = provider; self.value = dict(initial) if initial else None
+    """One seat's context use: the latest single model call, never a turn total.
+
+    A turn total counts the same context once per call, so it can pass the
+    window many times over. `stale` means the sample predates a compaction.
+    """
+    def __init__(self, provider, initial=None, *, live=True):
+        self.provider = provider; self.value = dict(initial) if initial else None; self.live = live
+
+    def sampled_at(self, row):
+        stamp = row.get('timestamp')
+        if type(stamp) is str and re.fullmatch(r'\d{4}-\d\d-\d\dT[0-9:.]{5,18}(Z|[+-]\d\d:\d\d)', stamp): return stamp
+        return now() if self.live else None
 
     def row(self, value, *, session=None):
         if type(value) is not dict: return self.value
-        if self.provider == 'claude' and (value.get('isSidechain') is True or
+        if self.provider == 'claude' and (value.get('isSidechain') is True or value.get('parent_tool_use_id') is not None or
                 session is not None and value.get('sessionId') != session): return self.value
         kind = value.get('type'); subtype = value.get('subtype')
         used = window = model = None; compact = False; compacting = False
@@ -132,10 +151,6 @@ class Telemetry:
                 info = payload.get('info'); info = info if type(info) is dict else {}
                 usage = info.get('last_token_usage'); usage = usage if type(usage) is dict else {}
                 used = usage.get('total_tokens'); window = info.get('model_context_window')
-            elif kind == 'turn.completed':
-                usage = value.get('usage'); usage = usage if type(usage) is dict else {}
-                if integer(usage.get('input_tokens')) and integer(usage.get('output_tokens')):
-                    used = usage['input_tokens'] + usage['output_tokens']
             if kind in ('turn_context', 'session_meta'): model = model_name(payload.get('model'))
             compact = kind in ('compacted', 'context_compacted') or payload.get('type') == 'context_compacted'
         elif self.provider == 'claude':
@@ -150,10 +165,13 @@ class Telemetry:
             compacting = kind == 'system' and subtype == 'compacting'
             if kind == 'result' and type(value.get('modelUsage')) is dict:
                 models = value['modelUsage']; current = self.value.get('serving_model') if self.value else None
-                selected = current if current in models else next(iter(models)) if len(models) == 1 else None
+                # A window counts only for the model that produced the sample.
+                same = [m for m in models if current is None or base_model(m) == base_model(current)]
+                selected = current if current in models else same[0] if len(same) == 1 else None
                 usage = models.get(selected)
                 if type(usage) is dict:
-                    window = usage.get('contextWindow'); model = model_name(selected)
+                    window = usage.get('contextWindow')
+                    if current is None: model = model_name(selected)
         elif self.provider == 'gemini':
             event = value.get('event') or kind
             if event in ('init', 'result', 'PLANNER_RESPONSE'):
@@ -163,26 +181,30 @@ class Telemetry:
                 usage = payload.get('usage') or payload.get('stats') or {}
                 usage = usage if type(usage) is dict else {}
                 tokens = usage.get('tokens') if type(usage.get('tokens')) is dict else usage
-                used = tokens.get('total_tokens', tokens.get('total'))
-                if used is None and integer(tokens.get('input_tokens')) and integer(tokens.get('output_tokens')):
-                    used = tokens['input_tokens'] + tokens['output_tokens']
-                if event == 'PLANNER_RESPONSE' and integer(value.get('input_tokens')):
-                    cached = value.get('cache_read_tokens')
-                    used = value['input_tokens'] + (cached if integer(cached) else 0)
+                if event == 'PLANNER_RESPONSE':
+                    used = tokens.get('total_tokens', tokens.get('total'))
+                    if integer(value.get('input_tokens')):
+                        cached = value.get('cache_read_tokens')
+                        used = value['input_tokens'] + (cached if integer(cached) else 0)
                 window = payload.get('context_window', usage.get('context_window'))
         if not integer(used): used = None
         if not integer(window, 1): window = None
         if used is None and window is None and model is None and not compact and not compacting: return self.value
-        current = dict(self.value or {'used': 0, 'window': None, 'window_source': 'unknown',
-            'percent': None, 'compacted': False, 'compactions': 0, 'serving_model': None, 'updated_at': now()})
-        if self.provider == 'gemini' and model is not None and current['serving_model'] not in (None, model):
-            current.update(used=0, window=None, window_source='unknown', percent=None)
-        if used is not None: current['used'] = used
+        current = dict(self.value or {'used': None, 'window': None, 'window_source': 'unknown',
+            'percent': None, 'compacted': False, 'compactions': 0, 'serving_model': None,
+            'sampled_at': None, 'stale': False, 'updated_at': now()})
+        if model is not None and base_model(current['serving_model']) not in (None, base_model(model)):
+            current.update(used=None, window=None, window_source='unknown', sampled_at=None, stale=False)
+        if window is not None and current['window'] not in (None, window) and used is None:
+            # A changed limit is not a new measurement. The first Claude result
+            # may supply a previously unknown limit for its preceding sample.
+            current.update(used=None, sampled_at=None, stale=False)
+        if used is not None: current.update(used=used, sampled_at=self.sampled_at(value), stale=False)
         if window is not None: current.update(window=window, window_source='native')
         if model is not None: current['serving_model'] = model
-        if compact: current.update(compacted=True, compactions=current['compactions'] + 1)
+        if compact: current.update(compacted=True, compactions=current['compactions'] + 1, stale=current['used'] is not None)
         if compacting: current['compacted'] = True
-        current['percent'] = round(100 * current['used'] / current['window'], 1) if current['window'] else None
+        current['percent'] = percent(current['used'], current['window'])
         current['updated_at'] = now(); self.value = current
         return current
 
@@ -199,7 +221,7 @@ def tail_context(path, provider, *, session=None):
          'Telemetry file changed.')
     lines = raw.split(b'\n')[:-1]
     if start and lines: lines.pop(0)
-    telemetry = Telemetry(provider)
+    telemetry = Telemetry(provider, live=False)
     for line in lines:
         try: value = json.loads(line)
         except (ValueError, UnicodeError, RecursionError): continue
@@ -271,11 +293,15 @@ class Continuity:
                 if sampled:
                     if context:
                         sampled['compactions'] = max(sampled['compactions'], context['compactions'])
-                        sampled['compacted'] = sampled['compactions'] > 0
-                        if sampled['serving_model'] is None: sampled['serving_model'] = context['serving_model']
-                        if sampled['window'] is None and sampled['serving_model'] == context['serving_model']:
-                            sampled['window'] = context['window']; sampled['window_source'] = context['window_source']
-                            sampled['percent'] = round(100 * sampled['used'] / sampled['window'], 1) if sampled['window'] else None
+                        sampled['compacted'] = sampled['compacted'] or context['compacted']
+                        # The bounded transcript and live stream can observe
+                        # different model/window generations. Keep the tail's
+                        # measured pair intact; missing evidence stays unknown.
+                        # Counts are display history, never a freshness clock.
+                        # Trust also consumes the last observed model. Retain
+                        # that identity independently of the measured pair.
+                        if sampled['serving_model'] is None:
+                            sampled['serving_model'] = context['serving_model']
                     context = sampled
                     self.runtime.context(sid, sampled)
         except (OSError, ValueError, sqlite3.Error): pass
@@ -355,6 +381,7 @@ class Continuity:
                     ' · Fresh context]\n\nContinue seamlessly from your previous session in this room. Summary of prior work:\n\n' +
                     summary + '\n\nAcknowledge briefly in 1-2 lines that you are oriented and ready.')
             usage = status['context'] or {}
+            if usage.get('stale'): usage = {}  # Measured before a compaction: not where this seat ended.
             self.append({'kind': 'seat_handoff', 'room_id': room, 'old_slot_id': sid, 'new_slot_id': successor,
                 'slot_id': sid, 'native_session_id': status['native_session_id'], 'resume_command': status['resume_command'],
                 'retired_at': now(), 'reason': body['reason'], 'final_percent': usage.get('percent'),

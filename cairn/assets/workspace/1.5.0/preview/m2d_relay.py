@@ -225,6 +225,13 @@ class Relay:
         with self.runtime.connection() as db:
             return {sid: store.state(db, relay['active_message_id'], sid) for sid in relay['active_slot_ids']}
 
+    def no_final(self, relay):
+        """A teammate that ended without a reply failed; the owner did not stop it."""
+        with self.runtime.connection() as db:
+            return any(db.execute('SELECT 1 FROM slot_events WHERE message_id=? AND slot_id=? '
+                "AND state='INTERRUPTED' AND json_extract(evidence,'$.no_final')=1 LIMIT 1",
+                (relay['active_message_id'], sid)).fetchone() for sid in relay['active_slot_ids'])
+
     def stop(self, body):
         exact(body, {'room_id'}); room = identifier(body['room_id'])
         with self.lock:
@@ -263,7 +270,7 @@ class Relay:
                 with self.runtime.lock:
                     states = set(self.states(relay).values())
                     if states & (FAILED | CANCELLED):
-                        self.finish(relay, 'ERROR' if states & FAILED else 'STOPPED')
+                        self.finish(relay, 'ERROR' if states & FAILED or self.no_final(relay) else 'STOPPED')
                     elif states and states <= SUCCESS:
                         try:
                             names = self.names(relay['room_id'], relay['room_slot_ids'])

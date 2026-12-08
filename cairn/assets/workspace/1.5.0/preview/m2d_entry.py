@@ -65,6 +65,8 @@ class Backend:
         self.boot = None
         self.phase = 'STOPPED'
         self.token = None
+        self._state_lock = threading.RLock()
+        self._stopping = False
 
     def owner(self): return nullcontext()
 
@@ -121,35 +123,55 @@ class Backend:
 
     def status(self):
         from release_root import Release
-        if self.child is not None and self.child.wait(0) is not None:
-            self.phase = 'UNCLEAN'
-            self.child.close(); self.child = None
-        return {'state': self.phase, 'boot': self.boot, 'mode': 'everyday', 'release': Release((ROOT/'release.json').read_bytes()).version,
-                'capture_status': 'UNVERIFIED', 'workspace_url': 'http://127.0.0.1:' + str(self.port),
-                'health': {'state': self.phase, 'detail': 'Local history is durable. Vault capture is unverified.'},
-                'supervision': 'Windows Job Objects; POSIX process groups and lifetime pipe (new sessions can escape).'}
+        with self._state_lock:
+            # Stop owns child exit/reaping until its durable receipt is complete.
+            # Polling must not turn that intentional exit into a crash.
+            if not self._stopping and self.child is not None and self.child.wait(0) is not None:
+                self.phase = 'UNCLEAN'
+                self.child.close(); self.child = None
+            return {'state': self.phase, 'boot': self.boot, 'mode': 'everyday', 'release': Release((ROOT/'release.json').read_bytes()).version,
+                    'capture_status': 'UNVERIFIED', 'workspace_url': 'http://127.0.0.1:' + str(self.port),
+                    'health': {'state': self.phase, 'detail': 'Local history is durable. Vault capture is unverified.'},
+                    'supervision': 'Windows Job Objects; POSIX process groups and lifetime pipe (new sessions can escape).'}
 
     def stop(self, deadline):
+        with self._state_lock:
+            if self.child is None or self._stopping:
+                return {'state': 'UNCLEAN', 'boot': self.boot}
+            child = self.child
+            self._stopping = True
+        try:
+            return self._stop_child(child, deadline)
+        except BaseException:
+            with self._state_lock:
+                self.phase = 'UNCLEAN'
+            raise
+        finally:
+            with self._state_lock:
+                self.child = None
+                self._stopping = False
+
+    def _stop_child(self, child, deadline):
         from m2c_admission import digest
-        if self.child is None: return {'state': 'UNCLEAN', 'boot': self.boot}
         try:
             req = urllib.request.Request('http://127.0.0.1:' + str(self.port) + '/internal/stop',
                 data=b'{}', headers={'Content-Type': 'application/json', 'X-ADE-CSRF': self.token,
                 'Origin': 'http://127.0.0.1:' + str(self.port)})
             with urllib.request.urlopen(req, timeout=max(.1, min(3, deadline-time.monotonic()))) as response:
                 response.read(4096)
-            code = self.child.wait(max(0, min(35, deadline-time.monotonic())))
+            code = child.wait(max(0, min(35, deadline-time.monotonic())))
             result = json.loads((self.run / 'stop.json').read_bytes()) if code == 0 else {}
             clean = result.get('boot') == self.boot and result.get('state') == 'CLEAN'
         except (OSError, ValueError): clean = False
         finally:
-            self.child.close(deadline=deadline); self.child = None
+            child.close(deadline=deadline)
         result = {'state': 'CLEAN' if clean else 'UNCLEAN', 'boot': self.boot,
                   'child_exited': True, 'listener_closed': clean, 'workers_closed': clean,
                   'commit_sha256': digest({'boot': self.boot, 'clean': clean})}
         result['receipt_sha256'] = record(self.run / 'parent-stop.json', result)
         result['receipt_durable'] = True
-        self.phase = 'STOPPED' if clean else 'UNCLEAN'
+        with self._state_lock:
+            self.phase = 'STOPPED' if clean else 'UNCLEAN'
         return result
 
     def close(self):
@@ -307,7 +329,7 @@ class Workspace:
             session = store.session(db,item['slot_id'])
             active = db.execute("SELECT 1 FROM slot_events e WHERE slot_id=? AND state IN ('DISPATCH_INTENT','QUEUED','CONSUMED') "
                 'AND id=(SELECT max(id) FROM slot_events WHERE message_id=e.message_id AND slot_id=e.slot_id) LIMIT 1', (item['slot_id'],)).fetchone()
-            paused = db.execute("SELECT 1 FROM slot_events e WHERE slot_id=? AND state IN ('DELIVERY_UNKNOWN','SOURCE_CONFLICT') "
+            paused = db.execute("SELECT 1 FROM slot_events e WHERE slot_id=? AND state IN ('DELIVERY_UNKNOWN','SOURCE_CONFLICT','TURN_FINISHED') "
                 'AND id=(SELECT max(id) FROM slot_events WHERE message_id=e.message_id AND slot_id=e.slot_id) LIMIT 1', (item['slot_id'],)).fetchone()
         try:
             if item['mode'] == 'new_chat':
