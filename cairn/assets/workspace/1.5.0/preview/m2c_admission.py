@@ -40,6 +40,9 @@ def behavior_prose(value):
 
 
 class Refused(ValueError):
+    # Optional closed diagnostic shown to the owner; never native text.
+    error_code = None
+
     def __init__(self, message, code='invalid', status=400):
         super().__init__(message)
         self.code, self.status = code, status

@@ -610,14 +610,27 @@ def workspace_probe(port, expected_sha256, garden_origin, *, timeout=_WORKSPACE_
 
 
 # Bundled Everyday host; JavaScript integration is assembled separately.
-def _register_everyday_ade(app):
+def _register_everyday_ade(app, garden_origin):
     from cairn.workspace_host import register
-    return register(app, getattr(app.state, 'garden_origin', 'http://127.0.0.1:7331'))
+    return register(app, garden_origin)
 
 def register_garden(app, vault, current_session_fn) -> None:
     """Mount all /garden routes onto the dashboard's FastAPI app."""
     from fastapi.responses import HTMLResponse, JSONResponse
-    workspace_adapter = _register_everyday_ade(app)
+    from cairn.workspace_host import origin
+    # Freeze one server-configured origin for controls, status and HTML. Never
+    # derive it from request Host/Origin, query parameters or browser input.
+    try:
+        configured_origin = getattr(app.state, 'garden_origin', 'http://127.0.0.1:7331')
+        if not isinstance(configured_origin, str):
+            raise ValueError('Exact Garden origin required')
+        garden_origin = origin(configured_origin)
+    except ValueError:
+        garden_origin = None
+    workspace_adapter = _register_everyday_ade(app, garden_origin)
+    placeholder = '__CAIRN_WORKSPACE_GARDEN_ORIGIN_JSON__'
+    assert GARDEN_HTML.count(placeholder) == 1
+    garden_html = GARDEN_HTML.replace(placeholder, json.dumps(garden_origin))
     from cairn.dashboard import register_restart
     register_restart(app, workspace_adapter)
 
@@ -3243,7 +3256,7 @@ def register_garden(app, vault, current_session_fn) -> None:
         """Reachable/not reachable for the embedded ADE workspace. Read-only:
         never starts ADE, never calls its API, never returns the probed body."""
         from cairn.workspace_host import status
-        return status(workspace_adapter, getattr(app.state, 'garden_origin', 'http://127.0.0.1:7331'))
+        return status(workspace_adapter, garden_origin)
 
     # ── the page ──────────────────────────────────────────────────────────────
 
@@ -3251,7 +3264,7 @@ def register_garden(app, vault, current_session_fn) -> None:
     def garden_page():
         # no-store: stale cached pages have caused "nothing works" reports —
         # the browser must always fetch the current HTML+JS from the server
-        return HTMLResponse(GARDEN_HTML,
+        return HTMLResponse(garden_html,
                             headers={"Cache-Control": "no-store, max-age=0", "X-Cairn-App": "garden/1",
                                      "X-Cairn-Instance": app.state.garden_instance})
 
@@ -6908,11 +6921,18 @@ const workspaceHref = u => typeof u === 'string' && WORKSPACE_URL.test(u) ? (u.e
 // workspace_host says RUNNING (older hosts: reachable). The controls card shows these itself, so no line goes under it.
 const WORKSPACE_RUNS = ['RUNNING', 'reachable'];
 const WORKSPACE_CARD = ['STOPPED', 'UNCLEAN', 'STARTING', 'not_running'];
+const WORKSPACE_GARDEN_ORIGIN = __CAIRN_WORKSPACE_GARDEN_ORIGIN_JSON__;
 let _workspaceGen = 0;
 async function renderWorkspace(passive = false, knownUrl = null) {
   const gen = ++_workspaceGen;
-  if (location.origin !== 'http://127.0.0.1:7331') {
-    $('main').innerHTML = '<p>To use the workspace, open Garden at <a href="http://127.0.0.1:7331/garden">http://127.0.0.1:7331/garden</a>.</p>';
+  // Port 80 canonicalizes without :80 in browsers; do not offer a looping link.
+  if (!WORKSPACE_GARDEN_ORIGIN || new URL(WORKSPACE_GARDEN_ORIGIN).origin !== WORKSPACE_GARDEN_ORIGIN) {
+    $('main').innerHTML = '<p>Workspace is unavailable at this Garden address. Check the dashboard address and restart Garden.</p>';
+    return;
+  }
+  if (location.origin !== WORKSPACE_GARDEN_ORIGIN) {
+    const address = esc(WORKSPACE_GARDEN_ORIGIN + '/garden');
+    $('main').innerHTML = '<p>To use the workspace, open Garden at <a href="' + address + '">' + address + '</a>.</p>';
     return;
   }
   let url = workspaceHref(knownUrl), d = null;

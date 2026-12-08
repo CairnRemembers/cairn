@@ -404,6 +404,7 @@ html,body{height:100%;margin:0!important;padding:0!important;overflow:hidden;bac
 #cairn-ade-stacks .m2-slot-fact p{margin:2px 0}
 #cairn-ade-stacks .m2-empty-links{display:flex;align-items:center;gap:10px;flex-wrap:wrap;border:1px dashed var(--ca-line);border-radius:8px;padding:8px 10px;margin-top:8px}
 #cairn-ade-stacks .m2-empty-links p{flex:1;min-width:200px;margin:0;font-size:12.5px;color:var(--ca-muted)}
+#cairn-ade-stacks .m2-empty-links .m2-link-folders{flex-basis:100%;overflow-wrap:anywhere}
 #cairn-ade-stacks .m2-hybrid input:disabled+span{opacity:.55}
 #cairn-ade-stacks .m2-reply[data-error] .m2-state{color:var(--ca-red);font-style:normal}
 #cairn-ade-stacks .m2-reply[data-error] .m2-state::before{content:'';display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--ca-red);margin-right:6px;vertical-align:1px}

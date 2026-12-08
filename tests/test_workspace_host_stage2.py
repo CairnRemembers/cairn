@@ -46,7 +46,7 @@ def test_changed_bundle_and_symlink_fail_closed(tmp_path):
 def test_missing_payload_and_strict_never_fall_back(tmp_path):
     with pytest.raises(FileNotFoundError):
         host.construct('http://127.0.0.1:7331',bundle=tmp_path/'missing',home=tmp_path,mode='everyday')
-    with pytest.raises(FileNotFoundError):
+    with pytest.raises(host.WorkspaceError):
         host.construct('http://127.0.0.1:7331',bundle=bundle(tmp_path),home=tmp_path,mode='strict')
     assert not (tmp_path/'.cairn-everyday').exists()
 

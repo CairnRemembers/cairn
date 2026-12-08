@@ -1,8 +1,6 @@
 """Real Garden -> controller -> bundled Backend -> iframe, with no model sends.
 
-The browser's canonical Garden origin is forwarded to an ephemeral isolated
-HTTP server. Responses are never fabricated or rewritten; only transport is
-redirected so the owner's running Garden on port 7331 stays untouched.
+Both Gardens use their actual non-default ports, without Host/origin rewriting.
 """
 import inspect
 import os
@@ -36,11 +34,10 @@ const {chromium} = require(process.argv[1]);
       };
     });
     let holdPath = null, entered = null;
-    await page.route('http://127.0.0.1:7331/**', async route => {
+    await page.route(process.argv[3]+'/api/**', async route => {
       try {
       const request = route.request(), url = new URL(request.url());
-      const response = await route.fetch({url:process.argv[3]+url.pathname+url.search,
-        headers:{...request.headers(),host:'127.0.0.1:7331'}});
+      const response = await route.fetch();
       if (url.pathname === holdPath) {
         holdPath = null;
         await new Promise(resolve => { release=resolve; entered(); });
@@ -48,8 +45,12 @@ const {chromium} = require(process.argv[1]);
       await route.fulfill({response});
       } catch (error) { if (!closing) throw error; }
     });
-    await page.goto('http://127.0.0.1:7331/garden');
+    await page.goto(process.argv[3]+'/garden');
+    const toured=page.waitForResponse(r=>r.url()===process.argv[3]+'/api/garden/toured'&&r.request().method()==='POST'&&r.ok());
     await page.getByRole('button',{name:'skip',exact:true}).click();
+    await toured;
+    await page.locator('#tour-scrim').waitFor({state:'detached'});
+    await page.waitForFunction(()=>!document.body.classList.contains('touring'));
     await page.evaluate(() => show('workspace'));
     await page.getByRole('button',{name:'Start workspace',exact:true}).waitFor();
     async function noFalseHint() {
@@ -66,6 +67,30 @@ const {chromium} = require(process.argv[1]);
     assert.equal(status.workspace_url,status.url);
     assert.equal(await page.locator('#workspace-frame').getAttribute('src'),status.url);
     await noFalseHint();
+    const second=await browser.newPage();
+    second.on('pageerror',e=>errors.push(e.message));
+    second.on('dialog',d=>d.accept());
+    await second.goto(process.argv[4]+'/garden');
+    assert.equal(await second.evaluate(()=>fetch('/api/garden/hub').then(r=>r.json()).then(h=>h.toured)),true);
+    await second.evaluate(()=>show('workspace'));
+    async function leaseRefused() {
+      await second.locator('[data-ade="start"]').click();
+      const refusal=second.locator('[data-ade="refusal"]');
+      // A refused Start leaves UNCLEAN, so the next explicit attempt needs review.
+      await second.waitForFunction(()=>['confirm','refusal'].some(k=>{
+        const el=document.querySelector('[data-ade="'+k+'"]');return el&&!el.hidden&&el.getClientRects().length;
+      }));
+      const confirm=second.locator('[data-ade="confirm"]');
+      if(await confirm.isVisible())await confirm.click();
+      await refusal.waitFor();
+      const text=await refusal.innerText();
+      assert.match(text,/another|already|owner|held|busy/i);
+      assert(!await second.locator('#workspace-frame').count());
+      return text;
+    }
+    const refusalWhileRunning=await leaseRefused();
+    const stillRunning=await page.evaluate(()=>fetch('/api/ade/status').then(r=>r.json()));
+    assert.equal(stillRunning.state,'RUNNING');assert.equal(stillRunning.boot,status.child.boot);
     // Every response below is a real Garden response delayed across navigation.
     const cases = [
       ['hub','/api/garden/hub',null],
@@ -122,7 +147,9 @@ const {chromium} = require(process.argv[1]);
     assert.equal(stoppedStatus.control.child.workspace_url,status.child.workspace_url);
     await page.locator('#workspace-frame').waitFor({state:'detached',timeout:15000});
     await noFalseHint();
-    console.log(JSON.stringify({real_integration:'PASS',races:cases.length,iframe:status.url,false_unavailable:0,page_errors:errors}));
+    const refusalAfterStop=await leaseRefused();
+    await second.close();
+    console.log(JSON.stringify({refusalWhileRunning,refusalAfterStop,real_integration:'PASS',races:cases.length,iframe:status.url,false_unavailable:0,page_errors:errors}));
   } finally {
     closing = true;
     if (release) release();
@@ -146,7 +173,9 @@ def test_real_garden_backend_frames_and_preserves_workspace(tmp_path, monkeypatc
     (tmp_path/'.cairn').mkdir()
     project=tmp_path/'project'; project.mkdir()
     vault=Vault(db_path=tmp_path/'.cairn/cairn.db')
-    app=FastAPI(); app.state.garden_origin='http://127.0.0.1:7331'
+    sock=socket.socket(); sock.bind(('127.0.0.1',0)); port=sock.getsockname()[1]
+    assert port != 7331
+    app=FastAPI(); app.state.garden_origin='http://127.0.0.1:'+str(port)
     garden.register_garden(app,vault,lambda:'synthetic-garden-integration')
     endpoint=next(r.endpoint for r in app.routes if getattr(r,'path','')=='/api/garden/workspace-status')
     adapter=inspect.getclosurevars(endpoint).nonlocals['workspace_adapter']
@@ -155,19 +184,38 @@ def test_real_garden_backend_frames_and_preserves_workspace(tmp_path, monkeypatc
     assert isinstance(backend, backend.bundle_loader.load('m2d_entry').Backend)
     assert workspace_host.status(adapter,app.state.garden_origin)=={'state':'STOPPED'}
     backend.everyday_setup.save({'workspace_paths':[str(project)],'consent':{'version':1,'accepted':True}})
-    sock=socket.socket(); sock.bind(('127.0.0.1',0)); port=sock.getsockname()[1]
-    server=uvicorn.Server(uvicorn.Config(app,log_level='error',access_log=False))
+    sock2=socket.socket(); sock2.bind(('127.0.0.1',0)); port2=sock2.getsockname()[1]
+    app2=FastAPI(); app2.state.garden_origin='http://127.0.0.1:'+str(port2)
+    garden.register_garden(app2,vault,lambda:'synthetic-second-garden')
+    endpoint2=next(r.endpoint for r in app2.routes if getattr(r,'path','')=='/api/garden/workspace-status')
+    adapter2=inspect.getclosurevars(endpoint2).nonlocals['workspace_adapter']
+    backend2=adapter2.controller.backend
+    # Bound fixture HTTP connection drain after Chromium closes; the real
+    # controller lifespan still runs and must release the owner lease below.
+    server2=uvicorn.Server(uvicorn.Config(app2,log_level='error',access_log=False,timeout_graceful_shutdown=5))
+    thread2=threading.Thread(target=lambda:server2.run(sockets=[sock2]),daemon=True); thread2.start()
+    server=uvicorn.Server(uvicorn.Config(app,log_level='error',access_log=False,timeout_graceful_shutdown=5))
     thread=threading.Thread(target=lambda:server.run(sockets=[sock]),daemon=True); thread.start()
     try:
         deadline=time.monotonic()+10
-        while not server.started and thread.is_alive() and time.monotonic()<deadline: time.sleep(.02)
-        assert server.started
+        while not (server.started and server2.started) and thread.is_alive() and thread2.is_alive() and time.monotonic()<deadline: time.sleep(.02)
+        assert server.started and server2.started
         result=subprocess.run([node,'-e',BROWSER,str(package),str(browser),
-            'http://127.0.0.1:'+str(port)],capture_output=True,timeout=120)
+            'http://127.0.0.1:'+str(port),'http://127.0.0.1:'+str(port2)],capture_output=True,timeout=120)
         output=(result.stdout+result.stderr).decode('utf-8',errors='replace')
         assert result.returncode==0,output
         print(output)
+        # Stopping Workspace did not release the lease. Garden shutdown does.
+        assert backend.lease is not None and backend2.lease is None
+        server.should_exit=True; thread.join(45)
+        assert not thread.is_alive() and backend.lease is None
+        offer=adapter2.controller.preview()
+        started=adapter2.controller.confirm({k:offer[k] for k in ('generation','nonce')})
+        assert started['state']=='RUNNING'
+        assert adapter2.controller.stop()['last_stop']['state']=='CLEAN'
     finally:
         server.should_exit=True; thread.join(45)
-        backend.close_owner(); sock.close(); vault.conn.close()
+        server2.should_exit=True; thread2.join(45)
+        backend.close_owner(); backend2.close_owner(); sock.close(); sock2.close(); vault.conn.close()
+        assert not thread2.is_alive()
         assert not thread.is_alive()

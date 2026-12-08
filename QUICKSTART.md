@@ -395,10 +395,34 @@ Open Garden at `127.0.0.1`, as above. Workspace runs only on that origin, and fr
 > in 0.4.x (first shipped in 0.4.0).
 
 **First run.** The Living Stones card lists the engine CLIs Cairn found (`claude`,
-`codex`, `gemini`, with versions — a missing one says *not installed*), lets you tick
+`codex`, and either `gemini` or `agy`, with versions — a missing one says *not installed*), lets you tick
 the project folders fresh chats may use, and summarizes what Start agrees to. Press
 **Start workspace**; after that, Start is one click. Cairn uses the CLIs you already have
 and never downloads an engine.
+
+
+**Gemini setup.** Sign in to your installed Gemini CLI (`gemini`) or Antigravity
+CLI (`agy`) first. With only `agy`, a fresh Gemini teammate starts **Unavailable**
+until you open its rock and explicitly choose **Edit files in project folder**.
+That choice allows file changes; Cairn never enables it automatically. Alternatively,
+link an existing Antigravity chat. Workspace cannot approve terminal commands for
+Gemini. It asks Gemini to use file tools and write an answer even when a check fails.
+If Gemini stops for permission without answering, click **Ask Gemini to answer
+without commands** to send a new message in that conversation. No automatic retry
+or permission change occurs; guidance cannot guarantee a model response.
+
+For chats started in Workspace with `agy`, each message (including exact-chat
+resume) sends Gemini a filtered list of relative project file names, not file
+contents. The list is untrusted data, limited to 200 file/folder names, four path components
+and 12,000 UTF-8 bytes including framing. Scanning stops after 2,048 entries or
+128 directories. Eligible top-level folders appear first; files get 40 places
+per directory before leftover space is shared. Links/junctions, common dependency/build/cache folders and
+secret-looking names (including `.env` files) are excluded. These name filters
+are not a guarantee that every sensitive name is recognized. A truncation or
+listing-failure notice marks an incomplete list; listing failure never blocks
+your message. This applies to the agy transport for chats started here, not
+linked desktop chats or the separate `gemini` CLI. File contents may still be
+read by Gemini's existing file tools under the access you selected.
 
 **What you get:**
 - **Living Stones** — each teammate is a stone with its own rock, color, role and

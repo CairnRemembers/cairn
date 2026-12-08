@@ -43,6 +43,9 @@ def public_held(exc):
     unsupported = 'This ADE release supports Windows only; Mac/Linux support is pending.'
     if type(exc) is ValueError and exc.args == (unsupported,):
         return unsupported
+    owner_busy = 'Another workspace dashboard already owns this setup.'
+    if (type(exc) is ValueError or type(exc).__name__ == 'Held') and exc.args == (owner_busy,):
+        return owner_busy + ' Exit the other Garden dashboard before starting here; closing a browser tab is not enough.'
     if type(exc).__name__ not in {'AdoptionHeld', 'InspectionHeld', 'Held'}:
         return generic
     if len(exc.args) != 1 or type(exc.args[0]) is not str:

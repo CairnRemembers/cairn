@@ -35,12 +35,14 @@ def probe_driver(provider):
 def descriptor(path, version):
     """Pin the current executable for one dispatch, not for all future updates."""
     from m2c_admission import need, text
+    from m2c_managed import check, CLI_CHANGED, CLI_LINKED
     text(version, 128, blank=False)
     argv = host.cli_argv(path)
     if len(argv) == 2:
         base = descriptor(argv[0], version)
         script = host.plain(Path(argv[1]))
-        need(script.stat().st_nlink == 1 and script.stat().st_size <= 32 << 20)
+        check(script.stat().st_nlink == 1, CLI_LINKED, 'cli_linked', 'unavailable', 409)
+        need(script.stat().st_size <= 32 << 20)
         base['entry'] = {'path': str(script), 'sha256': hashlib.sha256(host.read(script, 32 << 20)).hexdigest()}
         return base
     path = host.plain(Path(path))
@@ -50,14 +52,15 @@ def descriptor(path, version):
     # before/after hashing instead of demanding workspace-style directory locks.
     with path.open('rb') as stream:
         before = os.fstat(stream.fileno())
-        need(before.st_nlink == 1 and before.st_size <= MAX_BINARY, 'Native executable exceeds its bound.')
+        check(before.st_nlink == 1, CLI_LINKED, 'cli_linked', 'unavailable', 409)
+        need(before.st_size <= MAX_BINARY, 'Native executable exceeds its bound.')
         pin = hashlib.sha256(); size = 0
         while block := stream.read(1 << 20):
             size += len(block); need(size <= MAX_BINARY, 'Native executable exceeds its bound.')
             pin.update(block)
         stamp = lambda s: (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns)
-        need(stamp(before) == stamp(os.fstat(stream.fileno())) == stamp(path.stat()),
-             'Native executable changed during discovery.')
+        check(stamp(before) == stamp(os.fstat(stream.fileno())) == stamp(path.stat()),
+              CLI_CHANGED, 'cli_changed', 'unavailable', 409)
     return {'path': str(path), 'version': version, 'sha256': pin.hexdigest()}
 
 

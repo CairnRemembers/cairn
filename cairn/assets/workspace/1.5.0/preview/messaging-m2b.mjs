@@ -84,7 +84,7 @@ export function deliveryLabel(d,who=name(d.recipient)){
  if(d.native_reader?.state==='WAIT')return 'Waiting — could not read this chat’s log; will retry.';
  if(d.native_reader?.state==='HELD')return 'Held — this chat’s source needs attention.';
  if(['DISPATCH_INTENT','DELIVERY_UNKNOWN','SOURCE_CONFLICT'].includes(d.state))return 'Paused: waiting to confirm whether this message reached '+who+'. It will not be resent.';
- return ({SAVED:'Saved · waiting'+(d.queue_position?' · position '+d.queue_position:''),QUEUED:'Accepted for delivery · checking for a reply',CONSUMED:'Read in '+who+' · waiting for a reply',REPLIED:'Reply received',COMPLETED_UNVERIFIED:'Reply received · local history',INTERRUPTED:'Interrupted · no final reply',NOT_SENT:'Not sent',UNAVAILABLE:'Not sent · unavailable'})[d.state]||d.state;
+ return ({SAVED:'Saved · waiting'+(d.queue_position?' · position '+d.queue_position:''),QUEUED:'Accepted for delivery · checking for a reply',CONSUMED:'Read in '+who+' · waiting for a reply',TURN_FINISHED:'Finished · no reply recorded',REPLIED:'Reply received',COMPLETED_UNVERIFIED:'Reply received · local history',INTERRUPTED:'Interrupted · no final reply',NOT_SENT:'Not sent',UNAVAILABLE:'Not sent · unavailable'})[d.state]||d.state;
 }
 function sharedView(ctx,nick){
  if(!ctx)return '';
@@ -242,12 +242,13 @@ export async function startM2B(root,initial){
   '<p class="m2-hint m2-folder-none">'+esc(folders.mode==='checking'?'Checking project folders…':'Project folder: this workspace’s own folder. Other folders appear here once Cairn lists them.')+'</p>';
  // What a fresh chat may do in its project folder. Read-only unless edit is chosen here, per teammate in this chat.
  const folderName=id=>folders.list.find(f=>f.id===id)?.label||'this workspace’s folder';
+ const geminiSetupHint='<p class="m2-hint m2-gemini-setup" role="note">Gemini needs the Gemini CLI (gemini) or Antigravity CLI (agy), already signed in. With only agy, a fresh chat starts Unavailable until you open its rock and explicitly choose Edit files in project folder. That choice allows file changes; Cairn does not enable it for you. For chats started here with agy, each message sends Gemini a limited list of relative project file names (no file contents), including when the chat resumes. Links, common dependency/build/cache folders and secret-looking names are excluded; the list may be incomplete. You can also link an existing Antigravity chat. Terminal commands that need approval cannot be approved here.</p>';
  const accessPick=d=>{const edit=d.access==='workspace_edit';return '<fieldset class="m2-access" data-edit="'+edit+'"><legend>What this chat may do</legend><label><input type="radio" name="m2-access" value="read_only" '+(edit?'':'checked')+'><span><strong>Read-only · Research</strong><small>Reads files and answers. Changes nothing.</small></span></label><label><input type="radio" name="m2-access" value="workspace_edit" '+(edit?'checked':'')+'><span><strong>Edit files in project folder</strong><small>Can create and change files inside the project folder, nowhere else.</small></span></label></fieldset>'+
   (edit?'<p class="m2-access-warn" role="note"><b>Edit mode</b>This chat can change files in '+esc(folderName(d.workspace||folders.list[0]?.id))+'. Switch back to Read-only any time.</p>':'');};
  // Hybrid traceability (owner ruling 7ec8293fb9c1). Every slot field it uses is read here and nowhere else.
  const plain=(x,n)=>typeof x==='string'&&x.trim()&&!/[\u0000-\u001f\u007f]/.test(x)?x.trim().slice(0,n):'';
  const trace=sid=>{const r=remoteOf(sid)||{};return {label:plain(r.workspace_label,80),session:plain(r.native_session_id,128),resume:plain(r.resume_command,240),title:plain(r.linked_title,120),worktree:plain(r.worktree,80)};};
- const ERROR_CODES=['auth_expired','cli_error'];
+ const ERROR_CODES=['auth_expired','cli_error','turn_timeout','turn_stopped','output_unreadable','permission_needed','no_reply','not_started','not_ready','cli_unverified','cli_changed','cli_linked','blocked_by_earlier'];
  // Where a teammate's messages go: a fresh chat's folder and access, or the real chat it is linked to.
  const scopeOf=v=>{const t=trace(v.slot);if(v.mode==='link'){const c=linkedChat(v.provider,v.link),title=t.title||c?.title||'',wt=t.worktree||c?.worktree||'';return {linked:true,label:'Linked',detail:title,worktree:wt,text:'Linked'+(title?' · '+title:'')};}
   const where=t.label||folderName(v.workspace||folders.list[0]?.id),access=v.access==='workspace_edit'?'Can edit':'Read-only';return {linked:false,label:where,detail:access,text:where+' · '+access};};
@@ -257,8 +258,16 @@ export async function startM2B(root,initial){
  // A fresh chat's own CLI session, so it can be reopened natively at any time. Copy-only; Cairn never runs it.
  const resumeHTML=v=>{const t=trace(v.slot);if(!t.resume)return '';const copied=resumeCopied===v.slot&&Date.now()-resumeAt<4000;
   return '<div class="m2-resume"><span><strong>Resume in '+esc(/^agy /.test(t.resume)?'Antigravity':ENGINES[v.provider]||'its')+' CLI</strong><code>'+esc(t.resume)+'</code>'+(t.session&&!t.resume.includes(t.session)?'<small class="m2-id">Session '+esc(t.session)+'</small>':'')+'</span><button type="button" class="m2-quiet m2-bordered" data-m2-resume="'+esc(v.slot)+'" aria-live="polite">'+(copied?'Copied':'Copy resume command')+'</button></div>';};
- const EMPTY_LINKS='No unlinked chats found for this folder yet — open one in Codex, Claude or Antigravity, then refresh.';
- const emptyLinks=extra=>'<div class="m2-empty-links" role="note"><p>'+esc(EMPTY_LINKS)+(extra?' '+esc(extra):'')+'</p><button type="button" class="m2-quiet m2-bordered" data-m2-chats-refresh>Refresh chats</button></div>';
+ // Only chats inside the folders saved in the workspace setup are listed.
+ const EMPTY_LINKS='No matching unlinked chats found. Only supported, unlinked chats in saved project folders or their verified Git worktrees appear here. Open a chat there with Codex, Claude or Antigravity, then refresh. To add a folder, stop the workspace and choose Change setup in Garden.';
+ const linkFolders=()=>{
+  if(folders.mode==='checking')return 'Checking saved project folders…';
+  if(folders.mode==='error')return 'Saved project folders could not be loaded. Refresh to check them.';
+  if(!folders.list.length)return 'No saved project folders were returned. Check Change setup in Garden.';
+  const names=folders.list.slice(0,8).map(f=>plain(f.label,80)||'Unnamed saved folder');
+  return 'Saved project folders: '+names.join(' · ')+'.'+(folders.list.length>8||folders.truncated?' Additional folder names are not shown.':'');
+ };
+ const emptyLinks=extra=>'<div class="m2-empty-links" role="note"><p>'+esc(EMPTY_LINKS)+(extra?' '+esc(extra):'')+'</p><p class="m2-link-folders">'+esc(linkFolders())+'</p><button type="button" class="m2-quiet m2-bordered" data-m2-chats-refresh>Refresh chats</button></div>';
  const editBadge=v=>v.mode==='fresh'&&v.access==='workspace_edit'?'<b class="m2-edit-badge" title="This teammate can edit files in its project folder">Can edit</b>':'';
  const providerOf=sid=>crew().find(v=>v.slot===sid)?.provider||remoteOf(sid)?.provider||histProvider(sid)||'';
  const approvalText=(p,linked)=>linked?'Waiting for your approval in the '+(ENGINES[p]||'teammate’s')+' app. Approve or decline it there; Cairn never approves for you.':'Waiting for an approval. A fresh chat cannot ask you directly; if it needs to change files, set it to Edit files in project folder.';
@@ -330,20 +339,21 @@ export async function startM2B(root,initial){
  // ----- Context & handoff (owner ruling f930c58727b4, Phase B) -----
  // One seat's context use, read only from the slot's additive "context" field. A % is shown only when the window is known.
  const kfmt=n=>n<1000?String(n):n<10000?(n/1000).toFixed(1).replace(/\.0$/,'')+'k':Math.round(n/1000)+'k';
- function ctxOf(sid){const c=remoteOf(sid)?.context;if(!c||typeof c!=='object'||Array.isArray(c)||!Number.isSafeInteger(c.used)||c.used<0)return null;const win=Number.isSafeInteger(c.window)&&c.window>0?c.window:null;
-  const pct=win?(typeof c.percent==='number'&&Number.isFinite(c.percent)&&c.percent>=0?Math.round(c.percent*10)/10:Math.round(1000*c.used/win)/10):null;
-  return {used:c.used,window:win,percent:pct,compacted:c.compacted===true,compactions:Number.isSafeInteger(c.compactions)&&c.compactions>=0?c.compactions:0,model:plain(c.serving_model,80),at:plain(c.updated_at,40)};}
- const meterText=c=>c.percent===null?kfmt(c.used):c.used>=150000&&c.window>=500000?kfmt(c.used)+' · '+Math.round(c.percent)+'%':Math.round(c.percent)+'%';
+ function ctxOf(sid){const c=remoteOf(sid)?.context;if(!c||typeof c!=='object'||Array.isArray(c)||!(c.used===null||Number.isSafeInteger(c.used)&&c.used>=0))return null;const win=Number.isSafeInteger(c.window)&&c.window>0?c.window:null;
+  const pct=win&&c.used!==null?(typeof c.percent==='number'&&Number.isFinite(c.percent)&&c.percent>=0?Math.round(c.percent*10)/10:Math.round(1000*c.used/win)/10):null;
+  return {used:c.used,window:win,percent:pct,compacted:c.compacted===true,compactions:Number.isSafeInteger(c.compactions)&&c.compactions>=0?c.compactions:0,model:plain(c.serving_model,80),stale:c.stale===true,at:plain(c.sampled_at,40)};}
+ const meterText=c=>c.used===null?'':c.percent===null?kfmt(c.used):c.used>=150000&&c.window>=500000?kfmt(c.used)+' · '+Math.round(c.percent)+'%':Math.round(c.percent)+'%';
  const POLICY_LABEL={ask:'Smart · Ask me',auto:'Auto',manual:'Manual'};
  const policyOf=v=>handoffFor(v?.handoff,ctx().collab);
  const policyText=s=>POLICY_LABEL[s.handoff]+' · '+(s.handoff==='manual'?'never suggested':softZone(s.target)+'% soft / '+s.target+'% max')+(s.token_cap?' · cap '+kfmt(s.token_cap):'');
  // ok, soft (the clean-checkpoint zone, 20 points before the target, or 80% of a token cap) or over (at the target or the cap).
- function zoneOf(v,c){if(!c)return 'none';const s=policyOf(v),cap=s.token_cap;if(c.percent!==null&&c.percent>=s.target||cap&&c.used>=cap)return 'over';if(c.percent!==null&&c.percent>=softZone(s.target)||cap&&c.used>=cap*.8)return 'soft';return 'ok';}
+ function zoneOf(v,c){if(!c||c.used===null||c.stale)return 'none';const s=policyOf(v),cap=s.token_cap;if(c.percent!==null&&c.percent>=s.target||cap&&c.used>=cap)return 'over';if(c.percent!==null&&c.percent>=softZone(s.target)||cap&&c.used>=cap*.8)return 'soft';return 'ok';}
  const bucket=c=>c.percent!==null?'p'+Math.floor(c.percent/10):'u'+Math.floor(c.used/50000);
- const ctxLong=(v,c)=>v.name+' context: '+c.used.toLocaleString('en-US')+(c.window?' of '+c.window.toLocaleString('en-US')+' tokens ('+c.percent+'%)':' tokens (this engine does not report its window)')+(c.model?' · '+c.model:'')+(c.compactions?' · compacted '+c.compactions+'×':'');
- const meterHTML=v=>{const c=ctxOf(v.slot);if(!c)return '';return '<span class="m2-meter" data-zone="'+zoneOf(v,c)+'" title="'+esc(ctxLong(v,c))+'">'+esc(meterText(c))+'</span>'+(c.compacted?'<b class="m2-compacted" title="'+esc(v.name)+' has compacted its context'+(c.compactions>1?' '+c.compactions+' times':'')+'">Compacted</b>':'');};
+ const staleText=c=>c.stale?' · measured before the last compaction':'';
+ const ctxLong=(v,c)=>v.name+' context: '+c.used.toLocaleString('en-US')+(c.window?' of '+c.window.toLocaleString('en-US')+' tokens ('+c.percent+'%)':' tokens (this engine does not report its window)')+staleText(c)+(c.at&&clock(c.at)?' · measured '+clock(c.at):'')+(c.model?' · '+c.model:'')+(c.compactions?' · compacted '+c.compactions+'×':'');
+ const meterHTML=v=>{const c=ctxOf(v.slot);if(!c)return '';return (c.used===null?'':'<span class="m2-meter" data-zone="'+zoneOf(v,c)+'" title="'+esc(ctxLong(v,c))+'">'+esc((c.stale?'was ':'')+meterText(c))+'</span>')+(c.compacted?'<b class="m2-compacted" title="'+esc(v.name)+' has compacted its context'+(c.compactions>1?' '+c.compactions+' times':'')+'">Compacted</b>':'');};
  function ctxFacts(v){const c=ctxOf(v.slot),s=policyOf(v);
-  return '<dl class="m2-ctx-facts"><dt>Context</dt><dd>'+(c?esc(c.used.toLocaleString('en-US')+(c.window?' / '+c.window.toLocaleString('en-US')+' · '+c.percent+'%':' tokens · window not reported')):'Not reported yet')+'</dd>'+(c?.model?'<dt>Serving model</dt><dd>'+esc(c.model)+'</dd>':'')+(c?'<dt>Compactions</dt><dd>'+c.compactions+'</dd>':'')+'<dt>Handoff</dt><dd>'+esc(policyText(s))+'</dd></dl>';}
+  return '<dl class="m2-ctx-facts"><dt>Context</dt><dd>'+(c&&c.used!==null?esc(c.used.toLocaleString('en-US')+(c.window?' / '+c.window.toLocaleString('en-US')+' · '+c.percent+'%':' tokens · window not reported')+staleText(c)):'Not reported yet')+'</dd>'+(c?.model?'<dt>Serving model</dt><dd>'+esc(c.model)+'</dd>':'')+(c?'<dt>Compactions</dt><dd>'+c.compactions+'</dd>':'')+'<dt>Handoff</dt><dd>'+esc(policyText(s))+'</dd></dl>';}
  // Archived predecessors of one seat, newest first. Each keeps its own resume command, copy-only.
  function lineageOf(sid){const l=remoteOf(sid)?.lineage;return Array.isArray(l)?l.slice(0,20).filter(x=>x&&typeof x==='object'&&UUID.test(x.slot_id||'')).map(x=>({slot:x.slot_id,resume:plain(x.resume_command,240),at:plain(x.retired_at,40),reason:plain(x.reason,40),pct:typeof x.final_percent==='number'&&Number.isFinite(x.final_percent)?x.final_percent:null,used:Number.isSafeInteger(x.final_used)?x.final_used:null,note:ctxText(x.handoff_note,2000)})):[];}
  const REASON={manual:'handed off by you',checkpoint:'clean checkpoint',threshold_confirmed:'past its target',threshold_auto:'past its target · automatic'};
@@ -455,13 +465,35 @@ export async function startM2B(root,initial){
  function markdown(t){const f=document.createDocumentFragment();mdBlocks(String(t??'').slice(0,200000),f);return f;}
  function hydrate(scope){scope.querySelectorAll('img[data-m2-wsimg]').forEach(i=>{const fail=()=>{const f=i.closest('figure');if(!f||f.dataset.failed)return;f.dataset.failed='true';i.remove();f.querySelector('figcaption').textContent='Could not show '+(f.querySelector('figcaption').title||'this picture');};i.addEventListener('error',fail);if(i.complete&&!i.naturalWidth&&i.getAttribute('src'))fail();});scope.querySelectorAll('[data-m2-steplist]').forEach(n=>{n.replaceChildren(...(stepText.get(n.dataset.m2Steplist)||[]).map(x=>{const li=mdEl('li');li.dataset.stage=x.stage;li.textContent=x.label;return li;}));});scope.querySelectorAll('[data-m2-md]').forEach(n=>{const k=n.dataset.m2Md;n.removeAttribute('data-m2-md');n.replaceChildren(markdown(mdText.get(k)));});mdText.clear();}
  function messages(){const base=page?.messages||(room===data.everyday.default_room?data.messages:[]);if(!v3.on||!history3[room]?.length)return base;
-  const ids=new Set(history3[room].map(m=>m.id));return [...base.filter(m=>!ids.has(m.id)),...history3[room].map(m=>({id:m.id,body:m.text,created:m.created,recipients:m.slots.map(x=>x.slot_id),attachments:(Array.isArray(m.attachments)?m.attachments:[]).filter(a=>a&&typeof a.name==='string'&&Number.isInteger(a.position)&&a.position>=0&&a.position<4).map(a=>({name:a.name.slice(0,180),position:a.position})),slots:true,context3:readContext3(m.context),deliveries:m.slots.map(x=>({recipient:x.slot_id,state:x.state,v3:true,detail:plain(x.detail,300)||hints[m.id+'/'+x.slot_id]?.detail||'',error:ERROR_CODES.find(c=>c===x.error_code)||hints[m.id+'/'+x.slot_id]?.error||'',replies:x.text?[{text:x.text+(x.truncated?' …':'')}]:[],steps:readSteps(x.steps).length?readSteps(x.steps):keptSteps.get(m.id+'/'+x.slot_id)||[]}))}))];}
+  const ids=new Set(history3[room].map(m=>m.id));return [...base.filter(m=>!ids.has(m.id)),...history3[room].map(m=>({id:m.id,body:m.text,created:m.created,recipients:m.slots.map(x=>x.slot_id),attachments:(Array.isArray(m.attachments)?m.attachments:[]).filter(a=>a&&typeof a.name==='string'&&Number.isInteger(a.position)&&a.position>=0&&a.position<4).map(a=>({name:a.name.slice(0,180),position:a.position})),slots:true,context3:readContext3(m.context),deliveries:m.slots.map(x=>({recipient:x.slot_id,state:x.state,v3:true,detail:plain(x.detail,300)||hints[m.id+'/'+x.slot_id]?.detail||'',error:ERROR_CODES.find(c=>c===x.error_code)||hints[m.id+'/'+x.slot_id]?.error||'',blockedBy:x.state==='SAVED'&&UUID.test(x.blocked_by)?x.blocked_by:'',replies:x.text?[{text:x.text+(x.truncated?' …':'')}]:[],steps:readSteps(x.steps).length?readSteps(x.steps):keptSteps.get(m.id+'/'+x.slot_id)||[]}))}))];}
  // Quiet per-turn controls: Cancel while waiting, Unblock when delivery could not be confirmed.
- const CANCELABLE=new Set(['SAVED','DISPATCH_INTENT','QUEUED','CONSUMED']),UNBLOCKABLE=new Set(['DELIVERY_UNKNOWN','SOURCE_CONFLICT']);
+ const CANCELABLE=new Set(['SAVED','DISPATCH_INTENT','QUEUED','CONSUMED']),UNBLOCKABLE=new Set(['DELIVERY_UNKNOWN','SOURCE_CONFLICT','TURN_FINISHED']);
+ const geminiRecovery={};
+ function recoveryAllowed(m,d){return d.v3&&d.error==='permission_needed'&&!CANCELABLE.has(d.state)&&!replyText(d)&&crew().some(v=>v.route===d.recipient&&v.provider==='gemini'&&v.mode==='fresh')&&UUID.test(m.id)&&UUID.test(d.recipient);}
+ function recoveryHTML(m,d){
+  if(!recoveryAllowed(m,d))return '';const r=geminiRecovery[m.id+'/'+d.recipient],held=UNBLOCKABLE.has(d.state);
+  return '<div class="m2-turn"><button type="button" class="m2-quiet m2-turn-btn" data-m2-gemini-answer data-message="'+esc(m.id)+'" data-slot="'+esc(d.recipient)+'" '+(r||held||busy||relayHeld()||current()?.archived?'disabled':'')+'>Ask Gemini to answer without commands</button><span class="m2-hint">'+esc(r?.note||(held?'Choose Unblock above first, then ask for a new answer.':'Sends a new message in this conversation. No permissions change.'))+'</span></div>';
+ }
+ async function askGeminiWithoutCommands(b){
+  const mid=b.dataset.message,sid=b.dataset.slot,key=mid+'/'+sid,here=room;
+  if(busy||relayHeld()||current()?.archived||geminiRecovery[key])return;
+  const m=messages().find(x=>x.id===mid),d=m?.deliveries?.find(x=>x.recipient===sid);if(!d||!recoveryAllowed(m,d)||UNBLOCKABLE.has(d.state))return;
+  const id=crypto.randomUUID();geminiRecovery[key]={id,note:'Sending a new message…'};paint();
+  const body={schema:'ade-message-send/3',id,room_id:here,slot_ids:[sid],text:'Please answer my previous request (message '+mid+') without running terminal commands. Use your built-in file tools if needed. Always give a written answer and explain anything you could not check. Do not change files or permissions.',attachments:[],room_sharing:false,memory_preview_id:null};
+  try{const v=await json('/api/messages/send',{method:'POST',headers:{'Content-Type':'application/json','X-ADE-CSRF':data.csrf},body:JSON.stringify(body)});if(v?.id!==id||v.state!=='SAVED')throw Error('Save unconfirmed');geminiRecovery[key].note='New message saved.';follow=true;}
+  catch{let saved=false;try{const v=await json('/api/messages/status?id='+id);saved=v?.id===id&&v.state==='SAVED';}catch{}
+   geminiRecovery[key].note=saved?'New message saved.':'Could not confirm the new message. Check the conversation before sending another. Nothing is resent automatically.';}
+  paint();await refresh();
+ }
  function turnHTML(m,d){
   const kind=CANCELABLE.has(d.state)?'cancel':UNBLOCKABLE.has(d.state)?'unblock':'';if(!d.v3||!kind||!UUID.test(m.id)||!UUID.test(d.recipient))return '';
   const t=turns[m.id+'/'+d.recipient]||{},label=kind==='cancel'?'Cancel':'Unblock';
-  return '<div class="m2-turn"><button type="button" class="m2-quiet m2-turn-btn" data-m2-turn="'+kind+'" data-message="'+esc(m.id)+'" data-slot="'+esc(d.recipient)+'" '+(t.busy?'disabled aria-busy="true"':'')+' title="'+(kind==='cancel'?'Stop waiting for this teammate’s reply':'Release this paused turn so the chat can move on')+'">'+(t.busy?(kind==='cancel'?'Cancelling…':'Unblocking…'):label)+'</button>'+(t.error?'<span class="m2-turn-error" role="alert">'+esc(t.error)+'</span>':'')+'</div>';
+  return '<div class="m2-turn">'+(d.blockedBy?'<button type="button" class="m2-quiet m2-turn-btn" data-m2-blocker="'+esc(d.blockedBy)+'" data-slot="'+esc(d.recipient)+'">Show earlier message</button>':'')+'<button type="button" class="m2-quiet m2-turn-btn" data-m2-turn="'+kind+'" data-message="'+esc(m.id)+'" data-slot="'+esc(d.recipient)+'" '+(t.busy?'disabled aria-busy="true"':'')+' title="'+(kind==='cancel'?'Stop waiting for this teammate’s reply':'Release this paused turn so the chat can move on')+'">'+(t.busy?(kind==='cancel'?'Cancelling…':'Unblocking…'):label)+'</button>'+(t.error?'<span class="m2-turn-error" role="alert">'+esc(t.error)+'</span>':'')+'</div>';
+ }
+ // Takes the owner to the existing Unblock control; it never dismisses or sends anything itself.
+ function showBlocker(b){
+  const target=[...root.querySelectorAll('[data-m2-turn=unblock]')].find(x=>x.dataset.message===b.dataset.m2Blocker&&x.dataset.slot===b.dataset.slot);
+  if(target){target.scrollIntoView({block:'center'});target.focus({preventScroll:true});}
  }
  async function turnAction(b){
   const mid=b.dataset.message,sid=b.dataset.slot,kind=b.dataset.m2Turn,key=mid+'/'+sid;if(!UUID.test(mid)||!UUID.test(sid)||turns[key]?.busy)return;
@@ -558,7 +590,7 @@ export async function startM2B(root,initial){
   const pictures=(m.attachments||[]).map(a=>'<figure><img loading="lazy" src="/api/messages/image?id='+esc(m.id)+'&amp;position='+Number(a.position)+'" alt="'+esc(a.name)+'"><figcaption>'+esc(a.name)+'</figcaption></figure>').join('');
   const replies=(m.deliveries||[]).map(d=>{const has=(d.replies||[]).length>0,who=crew().find(v=>v.route===d.recipient);
    return '<section class="am-reply m2-reply" data-state="'+esc(d.state)+'"'+(d.error?' data-error="'+esc(d.error)+'"':d.detail&&d.v3&&!has?' data-error="hint"':'')+'><button type="button" class="m2-stone" '+(who?'data-m2-slot="'+esc(who.slot)+'"':'data-m2-mate="'+esc(d.recipient)+'"')+' aria-label="Open '+esc(nick(d.recipient))+'">'+portrait(seat(d.recipient))+'</button><div class="m2-reply-body"><h3>'+esc(nick(d.recipient))+(has?'':d.v3&&live[d.recipient]?.message===m.id?activityChip(live[d.recipient],d.recipient):' <span class="m2-state">'+esc(deliveryLabel(d,nick(d.recipient)))+'</span>')+'</h3>'+(!has&&d.v3&&live[d.recipient]?.message===m.id?stepsList(live[d.recipient],d.recipient):'')+
-    (batons[d.recipient]?.line?mdSlot(batons[d.recipient].body):(d.replies||[]).map(r=>mdSlot(r.text)).join(''))+(d.v3&&has?replyPictures(d.replies.map(r=>r.text),d.recipient):'')+(has?usedTools(m,d):turnHTML(m,d))+(has&&d.v3?'<div class="m2-meta"><span>'+esc(deliveryLabel(d,nick(d.recipient)))+'</span>'+batonNote(d)+'</div>'+passHTML(m,d):has?'<div class="m2-meta"><span>'+esc(deliveryLabel(d))+'</span><button type="button" class="m2-link" data-m2-reply="'+esc(m.id)+'" data-seat="'+esc(d.recipient)+'">Open full reply</button></div>':'')+'</div></section>';}).join('');
+    (batons[d.recipient]?.line?mdSlot(batons[d.recipient].body):(d.replies||[]).map(r=>mdSlot(r.text)).join(''))+(d.v3&&has?replyPictures(d.replies.map(r=>r.text),d.recipient):'')+(has?usedTools(m,d):turnHTML(m,d)+recoveryHTML(m,d))+(has&&d.v3?'<div class="m2-meta"><span>'+esc(deliveryLabel(d,nick(d.recipient)))+'</span>'+batonNote(d)+'</div>'+passHTML(m,d):has?'<div class="m2-meta"><span>'+esc(deliveryLabel(d))+'</span><button type="button" class="m2-link" data-m2-reply="'+esc(m.id)+'" data-seat="'+esc(d.recipient)+'">Open full reply</button></div>':'')+'</div></section>';}).join('');
   const details=open?'<div class="m2-details"><p>'+esc(m.capture?.detail||'Capture check pending.')+'</p>'+(m.attachments?.length?'<p>Pictures are saved locally as file references; opening is not verified by this view.</p>':'')+(m.deliveries||[]).flatMap(d=>(d.replies||[]).map(r=>'<p>'+name(d.recipient)+' reply: '+esc(r.capture?.detail||'Capture check pending.')+'</p>')).join('')+contextView(m.request_v2)+sharedView(m.context3,nick)+
    (together||checked||seed||Object.values(batons).some(b=>b.line)?'<details class="m2-verbatim"><summary>'+(together?'Exact collaboration text':'Exact text')+'</summary><pre class="m2-pack">'+esc(body)+'</pre>'+Object.entries(batons).filter(([,b])=>b.line).map(([sid,b])=>'<p>'+esc(nick(sid))+' ended with <code>'+esc(b.line.slice(0,200))+'</code></p>').join('')+'</details>':'')+'<p class="m2-id">Message '+esc(m.id)+'</p></div>':'';
   // A fresh seat's or a branch room's opening message is a slim divider row too, with its seed text one click away.
@@ -693,6 +725,7 @@ export async function startM2B(root,initial){
    (chat?hybridPick('m2-mode',d.mode,!links.length)+(links.length?'':emptyLinks('Until then this teammate starts fresh.')):'')+
    (chat&&d.mode==='link'?'<label class="m2-field"><span>Existing chat</span><select id="m2-link"><option value="" '+(linkedChat(d.provider,d.link)?'':'selected')+'>Choose a chat…</option>'+links.map(x=>'<option value="'+esc(x.id)+'" '+(d.link===x.id?'selected':'')+'>'+esc(chatLabel(x))+'</option>').join('')+'</select></label><p class="m2-hint">A linked chat keeps its own model. To use a different model, start a fresh chat.</p>'+(WATCHED.has(d.provider)&&statusOf({...d,route:admitted(d.provider)?d.provider:null}).short==='Not listening'?'<div class="m2-arm-row"><p class="m2-hint">'+esc(ENGINES[d.provider])+' isn’t listening in that chat. Paste this prompt there to wake it.</p>'+armButton(d)+'</div>':''):'')+
    (chat&&d.mode==='fresh'&&saved&&saved.provider===d.provider&&saved.mode==='fresh'&&statusOf(saved).cli?'<p class="m2-hint m2-cli-hint" role="note">'+esc(statusOf(saved).long)+'</p>':'')+
+   (chat&&d.mode==='fresh'&&d.provider==='gemini'?geminiSetupHint:'')+
    (chat&&d.mode==='fresh'?folderPick('id="m2-folder"',d.workspace||folders.list[0]?.id)+accessPick(d):'')+
    (saved&&saved.provider===d.provider&&saved.mode===d.mode?resumeHTML(saved):'')+
    (note?'<p class="m2-hint">'+esc(note)+'</p>':'');
@@ -714,7 +747,7 @@ export async function startM2B(root,initial){
  function pickHTML(){
   const here=new Set(crew().map(v=>v.teammate));
   return sheetWrap(sheetHead('In this chat','Add a teammate')+'<div class="m2-sheet-body"><div class="m2-pick" role="group" aria-label="Teammates">'+teamLibrary().filter(t=>!here.has(t.id)).map(t=>'<button type="button" data-m2-join="'+esc(t.id)+'">'+portrait(t)+'<span><strong>'+esc(t.name)+'</strong><small>'+esc(t.job)+' · '+ENGINES[t.provider]+(t.model?' · '+esc(t.model):'')+'</small></span></button>').join('')+
-   '<button type="button" data-m2-mate-new><span class="m2-way-plus">'+ICON.plus+'</span><span><strong>New teammate</strong><small>Create one and add it here</small></span></button></div></div>');
+   (teamLibrary().some(t=>!here.has(t.id)&&t.provider==='gemini')?geminiSetupHint:'')+'<button type="button" data-m2-mate-new><span class="m2-way-plus">'+ICON.plus+'</span><span><strong>New teammate</strong><small>Create one and add it here</small></span></button></div></div>');
  }
  // Hand off one seat: a fresh chat takes its place (Cairn archives the old session), or, for a linked chat, a prompt to paste into a new one.
  function handoffHTML(){const d=sheet,v=crew().find(x=>x.slot===d.slot)||{name:'This teammate',provider:'',mode:'fresh'},linked=v.mode==='link',engine=ENGINES[v.provider]||'';
@@ -780,7 +813,7 @@ export async function startM2B(root,initial){
    for(const b of layer.querySelectorAll('[data-m2-pick]'))b.setAttribute('aria-pressed',d.picked.includes(b.dataset.m2Pick));
    const waiting=picked.filter((t,i)=>!admitted(t.provider)||picked.findIndex(o=>o.provider===t.provider)!==i);
    layer.querySelector('[data-m2-pick-note]').textContent=d.picked.length>=LIMITS.slots?'A chat holds up to '+LIMITS.slots+' teammates.':waiting.length&&!can('hybrid')?waiting.map(t=>t.name).join(' and ')+(waiting.length>1?' join':' joins')+' the chat now. Messages reach '+(waiting.length>1?'them':'it')+' once this workspace can deliver there.':'';
-   layer.querySelector('[data-m2-links]').innerHTML=d.mode!=='link'?folderPick('data-m2-newfolder',d.workspace||folders.list[0]?.id)+(can('hybrid')?'':'<p class="m2-hint">Until Cairn-managed chats are switched on here, messages go to the chats already connected to this workspace. Your choice is saved.</p>'):picked.map(t=>{const links=linkable(t.provider);return '<label class="m2-field"><span>'+esc(t.name)+'</span>'+(links.length?'<select data-m2-linkfor="'+esc(t.id)+'"><option value="" '+(links.some(x=>x.id===d.links[t.id])?'':'selected')+'>Choose a chat…</option>'+links.map(x=>'<option value="'+esc(x.id)+'" '+(d.links[t.id]===x.id?'selected':'')+'>'+esc(chatLabel(x))+'</option>').join('')+'</select>':'<em class="m2-id">Starts fresh for now.</em>')+'</label>';}).join('')+(picked.some(t=>!linkable(t.provider).length)?emptyLinks(''):'');
+   layer.querySelector('[data-m2-links]').innerHTML=d.mode!=='link'?folderPick('data-m2-newfolder',d.workspace||folders.list[0]?.id)+(picked.some(t=>t.provider==='gemini')?geminiSetupHint:'')+(can('hybrid')?'':'<p class="m2-hint">Until Cairn-managed chats are switched on here, messages go to the chats already connected to this workspace. Your choice is saved.</p>'):picked.map(t=>{const links=linkable(t.provider);return '<label class="m2-field"><span>'+esc(t.name)+'</span>'+(links.length?'<select data-m2-linkfor="'+esc(t.id)+'"><option value="" '+(links.some(x=>x.id===d.links[t.id])?'':'selected')+'>Choose a chat…</option>'+links.map(x=>'<option value="'+esc(x.id)+'" '+(d.links[t.id]===x.id?'selected':'')+'>'+esc(chatLabel(x))+'</option>').join('')+'</select>':'<em class="m2-id">Starts fresh for now.</em>')+'</label>';}).join('')+(picked.some(t=>!linkable(t.provider).length)?emptyLinks(''):'');
    const input=layer.querySelector('#m2-new-name');input.placeholder=autoTitle(d.picked)||'Chat name';
    const create=layer.querySelector('[data-m2-create]');if(create)create.disabled=unpicked(d);
   }
@@ -835,8 +868,9 @@ export async function startM2B(root,initial){
   armCopied=Date.now();armWho=who?.slot||'';keys.ready='';paint();if(sheet?.kind==='edit')syncSheet();setTimeout(()=>{paint();if(sheet?.kind==='edit')syncSheet();},4100);
  }
  async function syncFolders(){
-  try{const v=await config('/api/workspaces');const list=(Array.isArray(v.workspaces)?v.workspaces:[]).slice(0,32).filter(f=>typeof f?.workspace_id==='string'&&/^[A-Za-z0-9:_-]{1,64}$/.test(f.workspace_id)&&typeof (f.name??f.label)==='string').map(f=>({id:f.workspace_id,label:String(f.name??f.label).slice(0,80)}));folders={mode:list.length?'server':'none',list};}
-  catch{folders={mode:'none',list:[]};}
+  folders={...folders,mode:'checking'};if(sheet)syncSheet();
+  try{const v=await config('/api/workspaces');if(!Array.isArray(v.workspaces))throw Error('Invalid folder list');const list=v.workspaces.slice(0,32).filter(f=>typeof f?.workspace_id==='string'&&/^[A-Za-z0-9:_-]{1,64}$/.test(f.workspace_id)&&typeof (f.name??f.label)==='string').map(f=>({id:f.workspace_id,label:String(f.name??f.label).slice(0,80)}));folders={mode:list.length?'server':'none',list,truncated:v.workspaces.length>32};}
+  catch{folders={mode:'error',list:[]};}
   if(sheet)syncSheet();paint();
  }
  async function syncCapabilities(){
@@ -856,7 +890,7 @@ export async function startM2B(root,initial){
   for(const m of (history3[here]||[]).filter(m=>m.slots.some(x=>!DONE.has(x.state))).slice(-4))
    try{const v=await json('/api/messages/status?id='+m.id);if(v?.id!==m.id)continue;for(const x of m.slots){const a=DONE.has(x.state)?null:readActivity(v,x.slot_id,m.slots.length===1);if(a)next[x.slot_id]={...a,message:m.id};
      if(a?.steps?.length){keptSteps.delete(m.id+'/'+x.slot_id);keptSteps.set(m.id+'/'+x.slot_id,a.steps);if(keptSteps.size>200)keptSteps.delete(keptSteps.keys().next().value);}
-     const y=Array.isArray(v.slots)?v.slots.find(z=>z?.slot_id===x.slot_id):null,detail=plain(y?.detail,300);if(detail)hints[m.id+'/'+x.slot_id]={detail,error:ERROR_CODES.find(c=>c===y.error_code)||''};}}catch{}
+     const y=Array.isArray(v.slots)?v.slots.find(z=>z?.slot_id===x.slot_id):null,detail=plain(y?.detail,300);if(!detail||y.error_code==='blocked_by_earlier')delete hints[m.id+'/'+x.slot_id];else hints[m.id+'/'+x.slot_id]={detail,error:ERROR_CODES.find(c=>c===y.error_code)||''};}}catch{}
   if(room===here)live=next;
  }
  // Only the newest scan writes: an older one finishing late (a Refresh during the first load) never overwrites it.
@@ -1013,7 +1047,7 @@ export async function startM2B(root,initial){
   query('.m2-history').hidden=view!=='chat';query('.m2-ways').hidden=view!=='ways';query('.m2-team').hidden=view!=='team';query('#am-compose').hidden=view!=='chat';
   if(view==='ways')once('ways',[look,shelf],()=>{query('.m2-ways').innerHTML=waysHTML();});
   if(view==='team')once('team',[look,library.mode,library.note],()=>{query('.m2-team').innerHTML=teamHTML();});
-  once('history',[messages(),[...openDetails],look,live,turns,passing,busy,relayHeld(),routed(),[...stepsOpen]],()=>{const h=query('.m2-history'),bottom=h.scrollHeight-h.clientHeight-h.scrollTop<48,top=h.scrollTop;
+  once('history',[messages(),[...openDetails],look,live,turns,passing,geminiRecovery,busy,relayHeld(),routed(),[...stepsOpen]],()=>{const h=query('.m2-history'),bottom=h.scrollHeight-h.clientHeight-h.scrollTop<48,top=h.scrollTop;
    const list=messages();lastId=!page||page.latest?list.at(-1)?.id??null:null;
    h.innerHTML='<div class="m2-stream">'+(list.map(messageHTML).join('')||'<div class="m2-empty">'+stack(team,'ca-stack-large')+'<h3>Start the conversation</h3><p>Messages are saved on this PC before they are delivered.</p>'+(noCli(team)?'<p class="m2-cli-hint" role="note">'+esc(statusOf(noCli(team)).long)+'</p>'+cliButton(team):'')+'</div>')+'</div>';hydrate(h);
    h.scrollTop=follow||bottom?h.scrollHeight:top;follow=false;
@@ -1221,6 +1255,8 @@ export async function startM2B(root,initial){
   if(b.hasAttribute('data-m2-more'))list(true).catch(e=>{problem=e.message;paint();});
   if(b.hasAttribute('data-m2-remove')&&!value().pending&&!busy)edit({attachments:value().attachments.filter((_,i)=>i!==Number(d.m2Remove))});
   if(b.hasAttribute('data-m2-refresh'))syncCapabilities().then(refresh);
+  if(d.m2Blocker){showBlocker(b);return;}
+  if('m2GeminiAnswer' in d){askGeminiWithoutCommands(b);return;}
   if(d.m2Turn){turnAction(b);return;}
   if(b.hasAttribute('data-m2-pass')){passReply(b);return;}
   if(b.hasAttribute('data-m2-relay-stop')){relayCall('stop');return;}
@@ -1247,7 +1283,7 @@ export async function startM2B(root,initial){
   if(d.m2Openrock){const sid=d.m2Openrock;if(sheet)closeSheet();openEditor({slot:sid});return;}
   if(d.m2Linkinstead){const sid=d.m2Linkinstead;if(sheet)closeSheet();openEditor({slot:sid});if(sheet?.slot===sid&&linkable(sheet.provider).length){sheet.mode='link';syncSheet();}return;}
   if(d.m2Resume){const sid=d.m2Resume,cmd=trace(sid).resume;if(!cmd)return;copyText(cmd).then(ok=>{if(!ok){problem='Could not copy. Select the command and copy it by hand.';paint();return;}resumeCopied=sid;resumeAt=Date.now();keys.drawer='';paint();if(sheet?.kind==='edit')syncSheet();setTimeout(()=>{keys.drawer='';paint();if(sheet?.kind==='edit')syncSheet();},4100);});return;}
-  if(b.hasAttribute('data-m2-chats-refresh')){b.disabled=true;b.textContent='Refreshing…';syncChats().then(()=>{if(sheet)syncSheet();});return;}
+  if(b.hasAttribute('data-m2-chats-refresh')){b.disabled=true;b.textContent='Refreshing…';Promise.all([syncFolders(),syncChats()]).then(()=>{if(sheet)syncSheet();});return;}
   if(d.m2Way)useWay(d.m2Way.split(',')).then(ok=>{if(ok){view='chat';paint();text.focus();}});
   if(d.m2Theme){root.dataset.theme=d.m2Theme;store.set('cairn-ade-theme',d.m2Theme);tell('theme',{theme:d.m2Theme});paint();}
   if(b.hasAttribute('data-m2-garden'))tell('leave');
