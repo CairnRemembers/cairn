@@ -154,7 +154,7 @@ class Runtime:
             need(self.binary_policy.driver(provider) != 'agy' or item.get('access_level', 'read_only') == 'workspace_edit',
                  'Antigravity CLI has no qualified read-only mode. Link an existing chat or choose workspace edit explicitly.',
                  'unavailable', 409)
-        managed.executable(self.binary(provider, self.catalog.workspace(item['workspace_id'])))
+        managed.executable(self.binary(provider, self.catalog.workspace(item['workspace_id'])), provider)
         return {**item, 'binding': None, 'image_capable': True}
 
     def binary(self, provider, workspace):

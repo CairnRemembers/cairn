@@ -4,6 +4,44 @@ All notable changes to Cairn Remembers (`cairn-remembers` on PyPI). Versions fol
 [Semantic Versioning](https://semver.org/). Each version is licensed under the
 Business Source License 1.1 — see [LICENSE](LICENSE).
 
+## [0.4.3] — 2026-12-08
+
+### Fixed
+- Codex native capture now matches a final response's inline memory citation to
+  its structured outer citation metadata, with strict identity and content checks.
+  Stop accepts either corroborated text form; stored citations pass through the
+  existing redactor.
+- Built-in teammate IDs now match the server, fixing duplicate starter cards and
+  new Solo, Guided Relay and Three-Stone rooms that could not save their slots.
+  Saved custom teammates and existing slot snapshots keep their identities.
+- Picking a second teammate after Solo adds it instead of replacing the first.
+- Incoming content and composer resizing follow only while the reader stays at
+  the bottom. Confirmed owner sends and handoffs return to the latest message.
+  The composer and teammate picker remain scrollable in short windows.
+- Fresh dispatch shows a calm sending status; stale or uncertain delivery retains
+  its warning. CLI file-change refusals name the affected provider.
+- A second Garden's owner-lease refusal stays Stopped when no child was created.
+  Later startup failures still require review.
+- An unavailable saved project folder no longer hides working folders. Missing
+  or replaced folders stay unavailable until reviewed; rooms are never retargeted.
+- Dashboard telemetry auto-configuration is disabled for the dashboard instance
+  on supporting FastAPI versions, without changing agent or child environments.
+
+### Changed
+- Pass reply can target one eligible teammate or explicitly all other teammates,
+  using the existing message API and sharing/trust rules.
+- Added upgrade and restart guidance for the Python environment running Cairn.
+- Documented optional, human-requested standalone Claude Code / Codex peer
+  coordination and added a conditional discovery hint to the note and log tools.
+
+### Known limitations
+- Ultra-large single turns can exceed the native Codex Stop capture budget,
+  leaving that turn and later turns uncaptured. Intra-turn budget/resumption
+  improvements are deferred to 0.4.4; this release does not replay existing gaps.
+
+No database migration. Room removal is deferred to 0.4.4. The Antigravity CLI
+PowerShell flash is not changed in this release.
+
 ## [0.4.2] — 2026-12-07
 
 ### Changed
@@ -169,6 +207,7 @@ Windows.
 ### Fixed
 - Every automatic writer honors the capture off-switch.
 
+[0.4.3]: https://github.com/CairnRemembers/cairn/compare/v0.4.2...v0.4.3
 [0.4.2]: https://github.com/CairnRemembers/cairn/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/CairnRemembers/cairn/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/CairnRemembers/cairn/compare/v0.3.4...v0.4.0

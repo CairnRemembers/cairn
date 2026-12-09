@@ -32,6 +32,10 @@ class ControlRefused(ValueError):
         self.status = status
 
 
+class PrelaunchOwnerRefused(ControlRefused):
+    """Only the backend's ParentOwner acquisition may raise this refusal."""
+
+
 def canonical(value):
     return json.dumps(value, sort_keys=True, ensure_ascii=False,
                       separators=(",", ":"), allow_nan=False).encode("utf-8")
@@ -44,7 +48,7 @@ def public_held(exc):
     if type(exc) is ValueError and exc.args == (unsupported,):
         return unsupported
     owner_busy = 'Another workspace dashboard already owns this setup.'
-    if (type(exc) is ValueError or type(exc).__name__ == 'Held') and exc.args == (owner_busy,):
+    if (type(exc) is ValueError or type(exc).__name__ in ('Held', 'OwnerLeaseRefused')) and exc.args == (owner_busy,):
         return owner_busy + ' Exit the other Garden dashboard before starting here; closing a browser tab is not enough.'
     if type(exc).__name__ not in {'AdoptionHeld', 'InspectionHeld', 'Held'}:
         return generic
@@ -359,8 +363,8 @@ class Controller:
                     if not isinstance(self.boot, str) or not re.fullmatch(r"[0-9a-f]{32}", self.boot):
                         raise ControlRefused("The workspace start could not be verified.")
                     self.accepted_nonce = nonce
-                except BaseException:
-                    self.phase = "UNCLEAN"
+                except BaseException as exc:
+                    self.phase = "STOPPED" if isinstance(exc, PrelaunchOwnerRefused) else "UNCLEAN"
                     # The backend owns containment cleanup even if start raised.
                     raise
             return self.status()

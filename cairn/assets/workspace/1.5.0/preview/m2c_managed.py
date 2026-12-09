@@ -239,7 +239,8 @@ def diagnostic(provider, code):
     return {'error_code': None, 'detail': None}
 
 
-def executable(value):
+def executable(value, provider=None):
+    changed = ({"claude": "Claude", "codex": "Codex", "gemini": "Gemini"}.get(provider, "Native") + " " + CLI_CHANGED)
     exact(value, {'path', 'sha256', 'version'} | ({'entry'} if 'entry' in value else set()))
     if 'entry' in value:
         exact(value['entry'], {'path', 'sha256'})
@@ -247,7 +248,7 @@ def executable(value):
         check(entry.stat().st_nlink == 1, CLI_LINKED, 'cli_linked', 'unavailable', 409)
         need(entry.suffix == '.js')
         check(hashlib.sha256(host.read(entry, 32 << 20)).hexdigest() == value['entry']['sha256'],
-              CLI_CHANGED, 'cli_changed', 'unavailable', 409)
+              changed, 'cli_changed', 'unavailable', 409)
     text(value['version'], 128, blank=False)
     path = host.plain(Path(value['path']))
     need(path.is_file(), 'Native executable is not a regular file.')
@@ -260,7 +261,7 @@ def executable(value):
     after = path.stat()
     check((before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns) ==
           (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns)
-          and pin.hexdigest() == value['sha256'], CLI_CHANGED, 'cli_changed', 'unavailable', 409)
+          and pin.hexdigest() == value['sha256'], changed, 'cli_changed', 'unavailable', 409)
     return str(path)
 
 
@@ -268,7 +269,7 @@ def plan(provider, binary, workspace, *, native_id, first, model, behavior, enve
          access_level='read_only', driver=None):
     need(provider in ('claude', 'codex', 'gemini'), 'Fresh chat transport is not admitted.', 'unavailable', 409)
     need(access_level in ('read_only', 'workspace_edit'), 'Unknown access level.')
-    exe = executable(binary)
+    exe = executable(binary, provider)
     cwd = host.plain(Path(workspace))
     need(cwd.is_dir(), 'Admitted project folder is unavailable.')
     text(model, 64); text(envelope, 65536, blank=False)
@@ -478,7 +479,8 @@ def execute(command, on_identity, *, popen=subprocess.Popen, timeout=TURN_TIMEOU
             with effect_boundary():
                 need(not (cancelled and cancelled.is_set()), 'Native turn interrupted before launch.')
                 if 'binary' in command:
-                    check(executable(command['binary']) == command['argv'][0], CLI_CHANGED, 'cli_changed')
+                    check(executable(command['binary'], command['provider']) == command['argv'][0],
+                          diagnostic(command['provider'], 'cli_changed')['detail'], 'cli_changed')
                 launching = True
                 process = host.run_hidden(popen, command['argv'], cwd=command['cwd'],
                     env=dict(os.environ), stdin=input_file, stdout=subprocess.PIPE, stderr=subprocess.PIPE)

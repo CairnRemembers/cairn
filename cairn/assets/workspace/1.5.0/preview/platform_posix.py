@@ -455,14 +455,21 @@ class EffectFence:
             self.mapping.close(); os.close(self.handle); self.handle = None
 
 
+class OwnerLeaseRefused(ValueError):
+    """Another dashboard holds the lease; no child was created."""
+
+
 class ParentOwner:
     """Non-inheritable lifetime lease; another dashboard refuses immediately."""
     def __init__(self, root):
         self.handle, self.path = _coordination_file(['owner', str(plain(root))])
         try: lock_fd(self.handle)
-        except BaseException:
+        except BaseException as exc:
             os.close(self.handle); self.handle = None
-            raise ValueError('Another workspace dashboard already owns this setup.')
+            import errno
+            if isinstance(exc, OSError) and exc.errno in (errno.EACCES, errno.EAGAIN):
+                raise OwnerLeaseRefused('Another workspace dashboard already owns this setup.') from exc
+            raise
 
     def close(self):
         if self.handle is not None:

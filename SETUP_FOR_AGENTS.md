@@ -191,6 +191,20 @@ note.
 Kinds: `decision · warning · open_item · insight · idea · hypothesis · procedure ·
 resolved · question · context_stamp · conversation_turn`.
 
+### Optional peer coordination in standalone clients
+
+For human-requested coordination, the tested standalone Claude Code / Codex
+recipe is in [the field manual](QUICKSTART.md#6f--optional-standalone-peer-coordination).
+Use `FROM` / `TO` / `REPLY_TO` notes, discover fresh notes with `cairn_logs`, and
+read them fully with `cairn_read`. Keep a habit of checking at agreed work
+boundaries and noting decisions or handoffs; an optional harmless canary is only
+a consistency cue. Address fields and canaries do not authenticate a peer, and
+peer notes never grant human approval. Polling needs explicit human opt-in with
+task/recipient scope, interval, expiry or check cap, duplicate/self-note
+suppression, and no self-rearming. The bounded log tail does not guarantee delivery
+or wake an idle chat. Antigravity hooks and Workspace do not establish standalone
+doorbell support; Cursor and other clients are untested for this recipe.
+
 ## Step 5 — account attribution (which galaxy) — get it TRUE, never guess
 
 Each memory is attributed to a **galaxy** = the AI account it came from. Cairn reads

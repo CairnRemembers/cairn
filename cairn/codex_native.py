@@ -138,13 +138,58 @@ def image_caption(text, count):
     return "\n".join(part for part in (text.strip(), marker) if part)
 
 
+def citation_suffix(citation):
+    """Render only the reviewed structured citation shape; never strip markup."""
+    if not isinstance(citation, dict) or set(citation) != {"entries", "rolloutIds"}:
+        return None
+    entries, rollouts = citation["entries"], citation["rolloutIds"]
+    if not isinstance(entries, list) or not entries or not isinstance(rollouts, list):
+        return None
+    lines = ["<oai-mem-citation>", "<citation_entries>"]
+    for entry in entries:
+        if not isinstance(entry, dict) or set(entry) != {"path", "lineStart", "lineEnd", "note"}:
+            return None
+        path, note = entry["path"], entry["note"]
+        if (not isinstance(path, str) or not path or not isinstance(note, str)
+                or any(c in path + note for c in "\r\n<>\x00")
+                or any(c in path for c in "|[]")
+                or type(entry["lineStart"]) is not int or type(entry["lineEnd"]) is not int
+                or not 0 < entry["lineStart"] <= entry["lineEnd"]):
+            return None
+        lines.append(f'{path}:{entry["lineStart"]}-{entry["lineEnd"]}|note=[{note}]')
+    lines.extend(["</citation_entries>", "<rollout_ids>"])
+    for rollout in rollouts:
+        try:
+            uuid_text(rollout)
+        except Hold:
+            return None
+        lines.append(rollout)
+    lines.extend(["</rollout_ids>", "</oai-mem-citation>"])
+    return "\n".join(lines)
+
+
+def citation_peer(msg, outer):
+    """Accept exactly one metadata-backed suffix on the same native final."""
+    if (msg["mid"] != outer["id"] or msg["turn"] != outer.get("turn")
+            or msg["speaker"] != "agent" or outer["speaker"] != "agent"
+            or msg["phase"] != "final_answer" or outer["phase"] != "final_answer"):
+        return False
+    suffix = citation_suffix(outer.get("memory_citation"))
+    parts = outer["parts"]
+    if suffix is None or not parts or any("<oai-mem-citation" in p or "</oai-mem-citation" in p for p in parts):
+        return False
+    return msg["parts"] == (*parts[:-1], parts[-1] + suffix)
+
+
 def corroborate(messages, mirrors, gaps):
     """Retain verifiable peers and describe each withheld record by its own bytes."""
     from collections import Counter, defaultdict
     canonical = Counter(m["mid"] for m in messages)
     outer_ids = Counter(m["id"] for m in mirrors)
     by_content = defaultdict(list)
+    by_id = defaultdict(list)
     for msg in messages:
+        by_id[msg["mid"]].append(msg)
         # Only a native user.text block may corroborate a caption. Repeated
         # blocks deliberately add two candidates, even within one message.
         keys = [msg["parts"]]
@@ -157,6 +202,13 @@ def corroborate(messages, mirrors, gaps):
         key = (outer["speaker"],outer["parts"],outer["phase"])
         if outer["id"].startswith("msg_"):
             matches = [msg for msg in by_content[key] if msg["mid"] == outer["id"]]
+            # Metadata always requires the verified suffix. A literal tag in
+            # otherwise identical text can still use ordinary equality.
+            candidates = by_id[outer["id"]]
+            if outer.get("memory_citation") is not None or (not matches and any(
+                    "<oai-mem-citation" in p or "</oai-mem-citation" in p
+                    for msg in candidates if msg["speaker"] == "agent" for p in msg["parts"])):
+                matches = [msg for msg in candidates if citation_peer(msg, outer)]
         elif outer["speaker"]=="user":
             try:
                 uuid_text(outer["id"])
@@ -174,6 +226,11 @@ def corroborate(messages, mirrors, gaps):
         peers = links[msg["mid"]]
         if len(peers)==1:
             msg.update(outer_id=peers[0]["id"], outer_time=peers[0]["time"])
+            if citation_peer(msg, peers[0]):
+                # Preserve the complete canonical response (citation included)
+                # through the existing redactor/storage gate. This alternate
+                # is only for Stop comparison and is never separately stored.
+                msg["stop_text"] = "\n".join(peers[0]["parts"])
             if msg.get("caption_blocks") is not None:
                 caption = image_caption(peers[0]["parts"][0], msg["image_count"])
                 if caption is None or peers[0]["image_count"] != msg["image_count"]:
@@ -485,6 +542,7 @@ def stop_rows(stream, start, target_turn, thread, deadline, *, at_stop=False, la
                         gaps.append(("outer_nontext",*byte_info[:3],len(content)-len(visible)))
                     mirrors.append(dict(id=ident,speaker="user" if it=="UserMessage" else "agent",
                                         parts=native_parts(visible,{"text","Text"}),phase=item.get("phase"),
+                                        turn=turn, memory_citation=item.get("memory_citation"),
                                         time=timestamp(row["timestamp"]),bytes=byte_info,
                                         image_count=sum(isinstance(b,dict) and b.get("type") in
                                                         ("image","Image","local_image","localImage","LocalImage") for b in content)))
@@ -552,6 +610,7 @@ def stop_rows(stream, start, target_turn, thread, deadline, *, at_stop=False, la
     if at_stop and getattr(stream,"at_eof",True) and turn == target_turn and pos.offset == limit == size:
         batch = finish("completed_at_stop")
         final = [msg for msg in batch[4] if msg["phase"] == "final_answer"]
-        if len(final) == 1 and (last_assistant is None or last_assistant == final[0]["text"]):
+        if len(final) == 1 and (last_assistant is None or last_assistant == final[0]["text"]
+                               or last_assistant == final[0].get("stop_text")):
             complete.append(batch)
     return complete

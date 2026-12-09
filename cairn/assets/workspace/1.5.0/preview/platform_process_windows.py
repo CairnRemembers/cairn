@@ -210,6 +210,10 @@ def child_is_contained():
     need(kernel.IsProcessInJob(kernel.GetCurrentProcess(),None,ctypes.byref(inside)) and inside.value,
          'The child is not in a Windows Job.')
 
+class OwnerLeaseRefused(Held):
+    """Another dashboard holds the lease; no child was created."""
+
+
 class ParentOwner:
     """One live dashboard owner per permanent root; no file or outbox writes.
 
@@ -230,7 +234,9 @@ class ParentOwner:
         if not self.handle or error==183:
             if self.handle:self.kernel.CloseHandle(self.handle)
             self.handle=None
-            raise Held('Another workspace dashboard already owns this setup.')
+            if error == 183:
+                raise OwnerLeaseRefused('Another workspace dashboard already owns this setup.')
+            raise Held('The dashboard owner lease could not be acquired.')
     def close(self):
         if self.handle:
             need(self.kernel.CloseHandle(self.handle),'The dashboard owner handle could not close.')

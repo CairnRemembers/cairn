@@ -14,7 +14,7 @@ CLOSURE = frozenset('preview/' + name + '.py' for name in (
     'platform_posix', 'claude_watch_windows'))
 WATCH = frozenset({'EffectFence', 'Mutex', 'directory', 'pinned_file', 'locked_snapshot', 'read',
                    'file_sha', 'token', 'process', 'matches', 'watch_plain'})
-PROCESS = frozenset({'ContainedProcess', 'ContainmentRefused', 'ParentOwner',
+PROCESS = frozenset({'ContainedProcess', 'ContainmentRefused', 'ParentOwner', 'OwnerLeaseRefused',
                      'child_is_contained'})
 COMMON = frozenset({'home', 'is_link', 'plain', 'normalize_path', 'display_path',
                     'command_bytes', 'command_fits', 'binary_flag', 'hidden_flags',
