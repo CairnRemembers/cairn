@@ -126,9 +126,13 @@ const slug=v=>typeof v==='string'&&/^[A-Za-z0-9:_-]{1,64}$/.test(v)?v:null;
 let team={library:{},rooms:{}};
 // Built-in teammates have stable ids: uuid5(NAMESPACE_URL,'cairn:builtin:<provider>'), the same on
 // every PC so the server store can hold them. Older browsers saved them as 'codex' / 'claude' / 'gemini'.
-export const BUILTIN={codex:'00000000-0000-4000-9000-000000000006',claude:'00000000-0000-4000-9000-000000000008',gemini:'00000000-0000-4000-9000-000000000011'};
+export const BUILTIN={codex:'2cbcf19f-d368-5fe9-ab0b-7d4ec8a93a8e',claude:'4314debb-d230-50ed-a7ef-8381fa33fafb',gemini:'b8839072-092a-5a51-a98a-ec4540ea2ff3'};
+// v0.4.0–0.4.2 mistakenly sanitized these public constants. A server-saved
+// placeholder is a real custom profile; only unsaved browser aliases converge.
+const LEGACY_BUILTIN={'00000000-0000-4000-9000-000000000006':BUILTIN.codex,'00000000-0000-4000-9000-000000000008':BUILTIN.claude,'00000000-0000-4000-9000-000000000011':BUILTIN.gemini};
+let serverProfileIds=null;
 const BUILTIN_PROVIDER=Object.fromEntries(Object.entries(BUILTIN).map(([p,id])=>[id,p]));
-export const canonId=id=>BUILTIN[id]||id;
+export const canonId=id=>BUILTIN[id]||(serverProfileIds&&!serverProfileIds.has(id)&&LEGACY_BUILTIN[id])||id;
 export const isBuiltIn=id=>!!BUILTIN_PROVIDER[canonId(id)];
 function cleanTeammate(v,base={}){
   if(!v||typeof v!=='object')return null;
@@ -224,6 +228,7 @@ function cleanRoom(v){
   return {slots,context:cleanContext(v?.context)};
 }
 export function loadTeam(storage){
+  serverProfileIds=null;
   team={library:{},rooms:{}};
   try{
     const saved=JSON.parse((storage??globalThis.localStorage)?.getItem(TEAM_KEY)||'null');
@@ -254,6 +259,15 @@ export function removeTeammate(id,storage){
 }
 // Server profiles fill the library when the store is live (profile shape: Codex contract ae38a52fc474).
 export function adoptProfiles(profiles){
+  if(!Array.isArray(profiles))return;
+  serverProfileIds=new Set(profiles.map(p=>p?.id).filter(id=>slug(id)));
+  // Preserve canonical browser edits if both keys exist; never alias incoming
+  // server records or rewrite the server's historical slot snapshots.
+  for(const [old,id] of Object.entries(LEGACY_BUILTIN))if(!serverProfileIds.has(old)){
+    if(team.library[old]&&!team.library[id])team.library[id]=team.library[old];
+    delete team.library[old];
+    for(const room of Object.values(team.rooms))for(const s of room.slots)if(s.teammate===old)s.teammate=id;
+  }
   for(const p of Array.isArray(profiles)?profiles.slice(0,LIMITS.library):[]){
     const id=slug(p?.id)&&canonId(p.id);if(!id)continue;
     const old=team.library[id]||builtIn(id)||{},t=cleanTeammate({...old,name:p.name,art:p.rock,color:p.color,personality:p.personality,instructions:p.instructions,job:typeof p.role==='string'?p.role:Array.isArray(p.default_roles)?p.default_roles[0]:old.job,provider:p.default_provider??old.provider,model:p.default_model??old.model},old);

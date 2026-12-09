@@ -89,7 +89,13 @@ class Backend:
         import platform_api as host
         from m2c_admission import need, digest
         need(self.child is None and digest(self.everyday_setup.read()) == preview['setup_sha256'])
-        if self.lease is None: self.lease = host.ParentOwner(host.plain(self.root))
+        if self.lease is None:
+            try: self.lease = host.ParentOwner(host.plain(self.root))
+            except host.OwnerLeaseRefused as exc:
+                from garden_control import PrelaunchOwnerRefused
+                self.phase = 'STOPPED'
+                raise PrelaunchOwnerRefused('Another workspace dashboard already owns this setup. '
+                    'Exit the other Garden dashboard before starting here; closing a browser tab is not enough.') from exc
         self.boot, self.token = uuid.uuid4().hex, secrets.token_urlsafe(32)
         self.run = self.root / ('run-' + self.boot)
         self.run.mkdir()
@@ -228,7 +234,8 @@ def seed_everyday_slots(config, saved, room_id, discover):
     profiles = [p for p in builtin_profiles() if p['default_provider'] in available]
     if not profiles: return
     workspace_id = saved['workspaces'][0]['id']
-    config.catalog.workspace(workspace_id)
+    try: config.catalog.workspace(workspace_id)
+    except (OSError, ValueError): return  # Never seed a different folder implicitly.
     operation = str(uuid.uuid5(uuid.UUID(room_id), 'cairn:everyday-initial-slots:1'))
     values = []
     for profile in profiles:
@@ -324,7 +331,10 @@ class Workspace:
         import platform_api as host
         import message_store_v3 as store
         native = None; title = None; state = 'UNAVAILABLE'; binding = None; unavailable_reason = None
-        label = self.hybrid.catalog.workspace(item['workspace_id']).name
+        try: label = self.hybrid.catalog.workspace(item['workspace_id']).name
+        except (OSError, ValueError):
+            label = self.hybrid.catalog.workspaces.get(item['workspace_id'], Path('Saved project folder')).name
+            unavailable_reason = 'workspace_unavailable'
         with self.hybrid.connection() as db:
             session = store.session(db,item['slot_id'])
             active = db.execute("SELECT 1 FROM slot_events e WHERE slot_id=? AND state IN ('DISPATCH_INTENT','QUEUED','CONSUMED') "
@@ -332,6 +342,8 @@ class Workspace:
             paused = db.execute("SELECT 1 FROM slot_events e WHERE slot_id=? AND state IN ('DELIVERY_UNKNOWN','SOURCE_CONFLICT','TURN_FINISHED') "
                 'AND id=(SELECT max(id) FROM slot_events WHERE message_id=e.message_id AND slot_id=e.slot_id) LIMIT 1', (item['slot_id'],)).fetchone()
         try:
+            if unavailable_reason == 'workspace_unavailable':
+                raise ValueError('The saved project folder is unavailable.')
             if item['mode'] == 'new_chat':
                 native = session['native_id'] if session else None
                 found = host.find_cli(item['provider'])

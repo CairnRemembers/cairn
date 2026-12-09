@@ -151,7 +151,7 @@ def test_bad_hardlinked_payload_still_refuses(tmp_path):
     with pytest.raises(ValueError, match='Bundle pin differs'): host.Loader(root)
 
 
-def test_missing_saved_folder_fails_before_start_and_can_be_replaced(tmp_path):
+def test_missing_saved_folder_can_be_reviewed_without_retargeting(tmp_path):
     control, backend, _ = host.construct('http://127.0.0.1:7331', home=tmp_path, mode='everyday')
     backend.everyday_setup.discover = lambda: []
     project = tmp_path/'project'; project.mkdir()
@@ -159,7 +159,11 @@ def test_missing_saved_folder_fails_before_start_and_can_be_replaced(tmp_path):
     controller = control.Controller(backend, 'http://127.0.0.1:7331')
     project.rmdir()
     try:
-        with pytest.raises((OSError, ValueError)): controller.preview()
+        assert controller.preview()['state'] == 'PREVIEW'
+        saved = backend.everyday_setup.read()
+        catalog = backend.bundle_loader.load('m2d_linked').LocalCatalog(saved, tmp_path, home=tmp_path)
+        assert not catalog.workspace_options()['workspaces']
+        assert catalog.workspace_options()['unavailable'][0]['name'] == 'project'
         assert controller.phase == 'STOPPED' and backend.child is None
         replacement = tmp_path/'replacement'; replacement.mkdir()
         backend.everyday_setup.save({'workspace_paths': [str(replacement)], 'consent': {'version': 1, 'accepted': True}})

@@ -2,9 +2,9 @@
 
 **A local-first room where Claude, Codex and Gemini work together on your project, with you in charge.**
 
-Cairn Workspace (bundle 1.5.0) ships inside Cairn 0.4.2. It gives the AI tools you already use one shared chat on your own computer. There's nothing extra to install. The full guide is in Cairn's [README](https://github.com/CairnRemembers/cairn/blob/v0.4.2/README.md#cairn-workspace) and [QUICKSTART §8](https://github.com/CairnRemembers/cairn/blob/v0.4.2/QUICKSTART.md#8--cairn-workspace--your-ai-teammates-in-one-room--new-in-040).
+Cairn Workspace (bundle 1.5.0) ships inside Cairn 0.4.3. It gives the AI tools you already use one shared chat on your own computer. There's nothing extra to install. The full guide is in Cairn's [README](https://github.com/CairnRemembers/cairn/blob/v0.4.3/README.md#cairn-workspace) and [QUICKSTART §8](https://github.com/CairnRemembers/cairn/blob/v0.4.3/QUICKSTART.md#8--cairn-workspace--your-ai-teammates-in-one-room--new-in-040).
 
-> **Platform:** tested on Windows. macOS/Linux support is partial in 0.4.2.
+> **Platform:** tested on Windows. macOS/Linux support is partial in 0.4.3.
 
 ## Start it
 
@@ -37,8 +37,8 @@ The Workspace keeps its own local history in `~/.cairn-everyday` (the folder nam
 
 ## Security
 
-Please report vulnerabilities privately. See [SECURITY.md](https://github.com/CairnRemembers/cairn/blob/v0.4.2/SECURITY.md).
+Please report vulnerabilities privately. See [SECURITY.md](https://github.com/CairnRemembers/cairn/blob/v0.4.3/SECURITY.md).
 
 ## License
 
-Cairn Workspace is part of Cairn and is covered by the `LICENSE` file in this folder and Cairn's [Business Source License 1.1](https://github.com/CairnRemembers/cairn/blob/v0.4.2/LICENSE).
+Cairn Workspace is part of Cairn and is covered by the `LICENSE` file in this folder and Cairn's [Business Source License 1.1](https://github.com/CairnRemembers/cairn/blob/v0.4.3/LICENSE).

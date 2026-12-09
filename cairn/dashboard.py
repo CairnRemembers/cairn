@@ -206,6 +206,15 @@ def register_restart(app, workspace_adapter):
     app.post('/api/garden/restart')(endpoint)
 
 
+def _dashboard_app(factory):
+    """Disable dashboard auto-telemetry without changing child environments."""
+    import inspect
+    options = {'title': 'Cairn Dashboard'}
+    if 'telemetry' in inspect.signature(factory).parameters:
+        options['telemetry'] = {'auto_configure': False}
+    return factory(**options)
+
+
 def run_dashboard(port: int = 7331, session_id: str | None = None,
                   open_browser: bool = True):
     try:
@@ -221,7 +230,7 @@ def run_dashboard(port: int = 7331, session_id: str | None = None,
     sys.path.insert(0, str(Path(__file__).parent.parent))
     from cairn.vault import Vault, VAULT_ROOT
 
-    app   = FastAPI(title="Cairn Dashboard")
+    app   = _dashboard_app(FastAPI)
     app.state.garden_origin = "http://127.0.0.1:" + str(port)
     vault = Vault()
 

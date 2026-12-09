@@ -76,7 +76,7 @@ const {chromium} = require(process.argv[1]);
     async function leaseRefused() {
       await second.locator('[data-ade="start"]').click();
       const refusal=second.locator('[data-ade="refusal"]');
-      // A refused Start leaves UNCLEAN, so the next explicit attempt needs review.
+      // A typed prelaunch owner refusal stays STOPPED; no recovery is needed.
       await second.waitForFunction(()=>['confirm','refusal'].some(k=>{
         const el=document.querySelector('[data-ade="'+k+'"]');return el&&!el.hidden&&el.getClientRects().length;
       }));
@@ -86,6 +86,7 @@ const {chromium} = require(process.argv[1]);
       const text=await refusal.innerText();
       assert.match(text,/another|already|owner|held|busy/i);
       assert(!await second.locator('#workspace-frame').count());
+      assert.equal(await second.evaluate(()=>fetch('/api/ade/status').then(r=>r.json()).then(s=>s.state)),'STOPPED');
       return text;
     }
     const refusalWhileRunning=await leaseRefused();

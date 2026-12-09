@@ -35,7 +35,7 @@ class LocalCatalog(Catalog):
         self.projects = self.home/'.claude/projects'
         self.antigravity_root = Path(antigravity_root) if antigravity_root is not None else self.home/'.gemini/antigravity'
         super().__init__({w['id']: w['path'] for w in saved['workspaces']}, {},
-                         protected_ids=[], verify=self.verify_native, platform=host)
+                         protected_ids=[], verify=self.verify_native, platform=host, allow_unavailable=True)
         self.lock = threading.RLock()
         self.audit = threading.local()
 
@@ -54,7 +54,11 @@ class LocalCatalog(Catalog):
     def _workspace_for(self, value):
         path = host.plain(native_snapshot.native_local_path(value))
         need(path.is_dir(), 'Native workspace is not a directory.')
-        keys = [k for k in self.workspaces if self.workspace(k) == path]
+        available = {}
+        for key in self.workspaces:
+            try: available[key] = self.workspace(key)
+            except (OSError, ValueError): pass
+        keys = [k for k, directory in available.items() if directory == path]
         if keys:
             need(len(keys) == 1, 'Native workspace mapping is ambiguous.')
             return keys[0], path, None
@@ -67,8 +71,8 @@ class LocalCatalog(Catalog):
         slug = directory.name
         need(directory.is_dir() and re.fullmatch(r'[A-Za-z0-9._-]{1,80}', slug)
              and slug not in ('.', '..'), 'Native worktree identity is invalid.')
-        keys = [k for k in self.workspaces
-                if directory == self.workspace(k) / '.git' / 'worktrees' / slug]
+        keys = [k for k, project in available.items()
+                if directory == project / '.git' / 'worktrees' / slug]
         need(len(keys) == 1, 'Native chat is outside approved workspaces.')
         reverse, reverse_identity = self._git_pointer(directory / 'gitdir')
         target = self._pointer_path(reverse, directory)

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "cairn-remembers"
-version = "0.4.2"
+version = "0.4.3"
 description = "Shared local-first memory for Claude, Codex and Gemini via MCP/CLI, plus a multi-agent Workspace."
 readme = "README.md"
 license = "BUSL-1.1"
@@ -46,7 +46,7 @@ dependencies = [
 Homepage = "https://cairnremembers.com"
 Repository = "https://github.com/CairnRemembers/cairn"
 Issues = "https://github.com/CairnRemembers/cairn/issues"
-Changelog = "https://github.com/CairnRemembers/cairn/blob/v0.4.2/CHANGELOG.md"
+Changelog = "https://github.com/CairnRemembers/cairn/blob/v0.4.3/CHANGELOG.md"
 
 [project.optional-dependencies]
 # the semantic embedder (first run downloads ~90 MB all-MiniLM-L6-v2 from HF).

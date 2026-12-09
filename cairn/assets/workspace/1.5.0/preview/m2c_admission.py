@@ -164,15 +164,16 @@ def protected_title(title):
 
 class Catalog:
     """Trusted registration plus fresh source verification, never browser paths."""
-    def __init__(self, workspaces, bindings, *, protected_ids, verify, platform):
+    def __init__(self, workspaces, bindings, *, protected_ids, verify, platform, allow_unavailable=False):
         need(type(workspaces) is dict and type(bindings) is dict and callable(verify))
         self.workspaces = {}
         for key, directory in workspaces.items():
             identifier(key)
             path = Path(directory)
             need(path.is_absolute() and '..' not in path.parts)
-            self.workspaces[key] = platform.plain(path)
-            need(self.workspaces[key].is_dir(), 'Workspace must be an admitted project folder.')
+            self.workspaces[key] = path if allow_unavailable else platform.plain(path)
+            if not allow_unavailable:
+                need(self.workspaces[key].is_dir(), 'Workspace must be an admitted project folder.')
         self.bindings = copy.deepcopy(bindings)
         self.protected_ids = frozenset(i.removeprefix('local_') for i in protected_ids)
         self.platform = platform
@@ -189,9 +190,13 @@ class Catalog:
     def workspace_options(self):
         # Only opaque IDs and display labels cross the HTTP boundary. Neither
         # this response nor a later slot save accepts a browser-authored cwd.
-        rows = [{'workspace_id': key, 'name': self.workspace(key).name}
-                for key in sorted(self.workspaces)]
-        return {'revision': digest(rows), 'workspaces': rows}
+        rows, unavailable = [], []
+        for key in sorted(self.workspaces):
+            try: rows.append({'workspace_id': key, 'name': self.workspace(key).name})
+            except (OSError, ValueError):
+                unavailable.append({'workspace_id': key, 'name': self.workspaces[key].name,
+                                    'reason': 'Unavailable or changed. Review setup in Garden.'})
+        return {'revision': digest([rows, unavailable]), 'workspaces': rows, 'unavailable': unavailable}
 
     def binding(self, binding_id, provider):
         identifier(binding_id)

@@ -84,7 +84,13 @@ class Binaries:
         else:
             found, version = probe(provider)
             driver = provider
-        self.cache[provider] = descriptor(found, version)
+        try:
+            self.cache[provider] = descriptor(found, version)
+        except Exception as exc:
+            if getattr(exc, 'error_code', None) == 'cli_changed':
+                from m2c_managed import diagnostic
+                exc.args = (diagnostic(provider, 'cli_changed')['detail'],)
+            raise
         self.drivers[provider] = driver
 
     def driver(self, provider):
@@ -95,7 +101,8 @@ class Binaries:
         saved = self.setup.read()
         need(saved is not None, 'Complete Everyday setup before Start.', 'unavailable', 409)
         workspace = host.plain(Path(workspace))
-        need(any(Path(w['path']) == workspace for w in saved['workspaces']),
+        identity = [workspace.stat().st_dev, workspace.stat().st_ino]
+        need(any(Path(w['path']) == workspace and w['identity'] == identity for w in saved['workspaces']),
              'Project folder is not in Everyday setup.', 'unavailable', 409)
         if provider not in self.cache: self.refresh(provider)
         return dict(self.cache[provider])

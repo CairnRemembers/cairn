@@ -47,10 +47,17 @@ class Setup:
             from m2c_admission import identifier
             identifier(row['id'])
             need(row['id'] not in seen); seen.add(row['id'])
-            path = host.plain(Path(row['path']))
-            info = path.stat()
-            need(path.is_dir() and row['identity'] == [info.st_dev, info.st_ino],
-                 'An admitted project folder changed. Review setup again.', 'conflict', 409)
+            need(type(row['path']) is str and 1 <= len(row['path']) <= 2048)
+            path = host.native_local_path(row['path'])
+            need(path != Path(path.anchor))
+            need(type(row['identity']) is list and len(row['identity']) == 2 and
+                 all(type(n) is int and n >= 0 for n in row['identity']))
+            # Saved admission survives offline/removable folders. LocalCatalog
+            # checks the original path and identity on every use; no retargeting.
+            if self.strict:
+                info = host.plain(path).stat()
+                need(path.is_dir() and row['identity'] == [info.st_dev, info.st_ino],
+                     'An admitted project folder changed. Review setup again.', 'conflict', 409)
         need(type(value['engines']) is dict and set(value['engines']) <= {'claude', 'codex', 'gemini'})
         return value
 
