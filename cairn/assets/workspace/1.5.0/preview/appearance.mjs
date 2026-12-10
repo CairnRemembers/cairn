@@ -93,7 +93,7 @@ export function appearancePanel(portrait){
 // Living workspace seats (M2C): one saved look per partner, in this browser only.
 // Artwork, color, nickname and role label never change a native chat or its identity.
 export const SEAT_ROLES=['Builder','Reviewer','Researcher','Writer','Planner','Teammate'];
-const SEATS={codex:{name:'Codex',art:'steady',job:'Builder'},claude:{name:'Claude',art:'scout',job:'Reviewer'},gemini:{name:'Gemini',art:'kin',job:'Researcher'}};
+const SEATS={codex:{name:'Codex',art:'steady',job:'Builder'},claude:{name:'Claude',art:'scout',job:'Reviewer'},gemini:{name:'Gemini',art:'spark',job:'Researcher'}};
 function cleanSeat(role,v){
   if(!SEATS[role]||!v||typeof v!=='object'||!ROCKS.includes(v.art))return null;
   const name=typeof v.name==='string'?v.name.replace(/[ -]/g,'').trim().slice(0,28):'';

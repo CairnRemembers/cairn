@@ -178,7 +178,7 @@ def test_actual_wheel_boundary_and_record(archives):
     assert_release_paths(wheel)
     assert all(name.startswith('cairn/') or '.dist-info/' in name for name in wheel)
     assert {'cairn/workspace_host.py', 'cairn/desktop_launcher.py',
-            'cairn/codex_events.py'} <= wheel.keys()
+            'cairn/codex_events.py', 'cairn/peer.py'} <= wheel.keys()
     record = next(name for name in wheel if name.endswith('.dist-info/RECORD'))
     rows = list(csv.reader(io.StringIO(wheel[record].decode('utf-8'))))
     assert len(rows) == len(wheel) and {row[0] for row in rows} == set(wheel)
@@ -208,11 +208,11 @@ def test_release_metadata_and_cli_aliases():
     import tomllib
     project = tomllib.loads((ROOT / 'pyproject.toml').read_text(encoding='utf-8'))['project']
     registry = json.loads((ROOT / 'server.json').read_text(encoding='utf-8'))
-    assert project['version'] == registry['version'] == '0.4.3'
+    assert project['version'] == registry['version'] == '0.4.4'
     assert project['scripts']['cairn'] == project['scripts']['cairn-remembers'] == 'cairn.__main__:main'
     package, = registry['packages']
     assert package['identifier'] == project['name'] == 'cairn-remembers'
-    assert package['version'] == '0.4.3' and package['transport']['type'] == 'stdio'
+    assert package['version'] == '0.4.4' and package['transport']['type'] == 'stdio'
     assert package['packageArguments'] == [{'type': 'positional', 'value': 'mcp'}]
     assert json.loads((ROOT / 'glama.json').read_text(encoding='utf-8'))['maintainers']
 
@@ -233,13 +233,13 @@ def test_complete_workspace_and_desktop_assets_in_both_archives(archives):
             assert files.get(name) == data, name
     from email.parser import BytesParser
     metadata = next(data for name, data in wheel.items() if name.endswith('.dist-info/METADATA'))
-    assert BytesParser().parsebytes(metadata)['Version'] == '0.4.3'
-    assert BytesParser().parsebytes(sdist['PKG-INFO'])['Version'] == '0.4.3'
+    assert BytesParser().parsebytes(metadata)['Version'] == '0.4.4'
+    assert BytesParser().parsebytes(sdist['PKG-INFO'])['Version'] == '0.4.4'
     for files in archives:
         readme = files['cairn/assets/workspace/1.5.0/README.md'].decode('utf-8')
-        assert 'ships inside Cairn 0.4.3' in readme
-        assert 'partial in 0.4.3' in readme
-        assert readme.count('/blob/v0.4.3/') == 4
+        assert 'ships inside Cairn 0.4.4' in readme
+        assert 'partial in 0.4.4' in readme
+        assert readme.count('/blob/v0.4.4/') == 4
         assert '0.4.2' not in readme
     entries = next(data for name, data in wheel.items() if name.endswith('.dist-info/entry_points.txt'))
     from configparser import ConfigParser

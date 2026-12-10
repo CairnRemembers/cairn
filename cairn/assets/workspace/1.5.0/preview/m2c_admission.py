@@ -27,7 +27,7 @@ ADAPTERS = {'claude': frozenset(('claude_file_inbox', 'claude_cli')),
 
 def builtin_profiles():
     """Stable library defaults; reading them neither creates nor saves a store."""
-    stones = {'codex': 'steady', 'claude': 'scout', 'gemini': 'kin'}
+    stones = {'codex': 'steady', 'claude': 'scout', 'gemini': 'spark'}
     return [profile({'id': str(uuid.uuid5(uuid.NAMESPACE_URL, 'cairn:builtin:' + provider)),
         'name': provider.capitalize(), 'rock': stones[provider], 'color': None,
         'default_provider': provider}) for provider in ('codex', 'claude', 'gemini')]

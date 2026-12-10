@@ -23,14 +23,15 @@ Your AI tools already have instructions, chat histories, and memory features. Ca
 **Privacy:** Your vault stays local (no Cairn cloud, no account, no telemetry). Cloud models still receive the prompts and retrieved notes you send them; a fully local model and tool setup keeps everything on your machine.
 
 **Two ways in:**
-- 🧑 **A person setting this up?** Keep reading — [Quick start](#quick-start) takes about 5 minutes. Every option and fix: [QUICKSTART.md](https://github.com/CairnRemembers/cairn/blob/v0.4.3/QUICKSTART.md).
-- 🤖 **An AI agent installing Cairn for someone?** → [SETUP_FOR_AGENTS.md](https://github.com/CairnRemembers/cairn/blob/v0.4.3/SETUP_FOR_AGENTS.md) is written for you (install, consent, attribution).
+- 🧑 **A person setting this up?** Keep reading — [Quick start](#quick-start) takes about 5 minutes. Every option and fix: [QUICKSTART.md](https://github.com/CairnRemembers/cairn/blob/v0.4.4/QUICKSTART.md).
+- 🤖 **An AI agent installing Cairn for someone?** → [SETUP_FOR_AGENTS.md](https://github.com/CairnRemembers/cairn/blob/v0.4.4/SETUP_FOR_AGENTS.md) is written for you (install, consent, attribution).
 
-**Latest (`0.4.3` — Workspace teammate and usability fixes):** [Cairn Workspace](#cairn-workspace) — Claude, Codex and Gemini in one
-local room · [Antigravity / Gemini capture](#antigravity--gemini) · [native Codex
-Desktop & CLI capture](#codex-desktop--cli-native-capture) · a [1-click Windows desktop
-app](#windows-desktop-app) with graceful in-app Restart · a much faster `orient`.
-Full list: [CHANGELOG.md](https://github.com/CairnRemembers/cairn/blob/v0.4.3/CHANGELOG.md).
+**Latest (`0.4.4`):** packaged standalone native-chat doorbells with a
+[five-step guide](https://github.com/CairnRemembers/cairn/blob/v0.4.4/QUICKSTART.md#6f--optional-standalone-peer-coordination),
+Gemini's golden default rock, and running-version badges in Garden and Workspace.
+Saved custom appearances are preserved. Standalone doorbells do not change
+[Workspace](#cairn-workspace) Collaborate/Pass routing.
+Full list: [CHANGELOG.md](https://github.com/CairnRemembers/cairn/blob/v0.4.4/CHANGELOG.md).
 
 ---
 
@@ -167,7 +168,7 @@ and 🖥️ `python -X utf8 -m cairn doctor` shows **✓ capture**.
 *Optional — native tools:* Claude Code can already read the vault by running `cairn`
 commands in its shell. For native `cairn_*` tools instead, register the MCP server
 user-wide, pointing at the Python that can `import cairn` (a bare `python` that can't
-is the #1 failure — [prove the path first, QUICKSTART §6a](https://github.com/CairnRemembers/cairn/blob/v0.4.3/QUICKSTART.md#6a--tools-via-mcp)):
+is the #1 failure — [prove the path first, QUICKSTART §6a](https://github.com/CairnRemembers/cairn/blob/v0.4.4/QUICKSTART.md#6a--tools-via-mcp)):
 ```bash
 claude mcp add --scope user cairn -- <full-path-to-python> -X utf8 -m cairn mcp
 ```
@@ -178,7 +179,7 @@ claude mcp add --scope user cairn -- <full-path-to-python> -X utf8 -m cairn mcp
    Captures turns live as Codex fires `notify` (deduped by turn id). For a comprehensive
    sweep of everything on disk, run 🖥️ `python -X utf8 -m cairn import codex-sessions --apply` anytime.
 2. **Tools** 📄 — add to `~/.codex/config.toml`, then fully restart Codex
-   ([full §6 walk-through](https://github.com/CairnRemembers/cairn/blob/v0.4.3/QUICKSTART.md#6--use-cairn-from-codex)):
+   ([full §6 walk-through](https://github.com/CairnRemembers/cairn/blob/v0.4.4/QUICKSTART.md#6--use-cairn-from-codex)):
 ```toml
 [mcp_servers.cairn]
 command = "<full-path-to-python>"
@@ -188,7 +189,7 @@ tool_timeout_sec = 120
 default_tools_approval_mode = "approve"
 ```
 3. **Habit** 📄 — create `~/.codex/AGENTS.md` and paste the memory protocol from
-   [QUICKSTART §6c](https://github.com/CairnRemembers/cairn/blob/v0.4.3/QUICKSTART.md#6--use-cairn-from-codex) so Codex orients, fetches,
+   [QUICKSTART §6c](https://github.com/CairnRemembers/cairn/blob/v0.4.4/QUICKSTART.md#6--use-cairn-from-codex) so Codex orients, fetches,
    and notes **unprompted**. *(Needs piece 2 — the protocol calls those tools.)*
 
 ✅ **Done when:** 🖥️ `python -X utf8 -m cairn codex-hook status` prints **INSTALLED**,
@@ -245,7 +246,7 @@ That's the **tools** wire — search, fetch, wander, note from inside the chat (
 surfaces have **no ambient capture**; what you ask the AI to `cairn_note` is what lands.
 *(`<full-path-to-python>` is the Python that installed Cairn — on Windows use forward
 slashes or escaped backslashes. A bare `python` that can't `import cairn` is the #1
-failure; [prove the path first](https://github.com/CairnRemembers/cairn/blob/v0.4.3/QUICKSTART.md#6a--tools-via-mcp).)*
+failure; [prove the path first](https://github.com/CairnRemembers/cairn/blob/v0.4.4/QUICKSTART.md#6a--tools-via-mcp).)*
 
 ✅ **Done when:** `doctor` shows **✓ MCP — registered in Claude Desktop config**
 (Claude Desktop), or 💬 the *"call cairn_orient"* smoke test answers in your MCP client.
@@ -469,7 +470,7 @@ One folder: your vault at **`~/.cairn/`** (that's `cairn.db` — your actual mem
 
 `orient` · `note` · `fetch` · `wander` · `query` · `read` (any node in full) · `dashboard` · `doctor` · `setup` · `connect` / `disconnect` / `capture` · `account` · `backfill` · `sleep` (the Sleep cycle — you run it) · `edges` · `book` · `import`
 
-Full reference with every option: [QUICKSTART.md](https://github.com/CairnRemembers/cairn/blob/v0.4.3/QUICKSTART.md).
+Full reference with every option: [QUICKSTART.md](https://github.com/CairnRemembers/cairn/blob/v0.4.4/QUICKSTART.md).
 
 ---
 
