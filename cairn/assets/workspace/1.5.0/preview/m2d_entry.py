@@ -416,6 +416,10 @@ class Workspace:
 
     def snapshot(self):
         from workspace_policy import HYBRID_POLICY
+        try:
+            from cairn import __version__ as cairn_version
+        except ImportError:  # Portable standalone bundle outside a Cairn install.
+            cairn_version = None
         return {'schema': 'ade-messages/1', 'csrf': self.token, 'members': [], 'messages': [],
             'attachment_usage': self.hybrid.image_store.usage(),
             'capture': {'state': 'UNVERIFIED', 'detail': 'Vault capture is not verified.'},
@@ -424,6 +428,7 @@ class Workspace:
             'setup_sha256': self.request['setup_sha256'], 'phase': self.health()['state'], 'text_only': False,
             'request_schema': 'ade-message-request/3', 'draft_scope': self.request['setup_sha256'] + ':' + self.collaboration_id,
             'default_room': self.collaboration_id, 'garden_origin': self.request['origin'],
+            'cairn_version': cairn_version,
             'features': {'hybrid': True}, 'policy': HYBRID_POLICY}}
 
 

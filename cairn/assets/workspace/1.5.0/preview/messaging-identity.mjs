@@ -6,7 +6,7 @@
 // verified from the provider's own record (member.native_title).
 
 export const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-export const DEFAULT_ART={codex:'steady',claude:'scout',specs:'anchor'};
+export const DEFAULT_ART={codex:'steady',claude:'scout',gemini:'spark',specs:'anchor'};
 const TITLE_KEY='cairn-ade-collab-title-v1';
 export const DEFAULT_COLLAB_TITLE='Untitled collaboration';
 

@@ -557,3 +557,5 @@ html,body{height:100%;margin:0!important;padding:0!important;overflow:hidden;bac
 
 #cairn-ade-stacks .m2-pass-choice{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--ca-muted)}
 #cairn-ade-stacks .m2-pass-choice select{max-width:240px;min-width:0;font:inherit;color:var(--ca-ink);background:var(--ca-surface);border:1px solid var(--ca-line);border-radius:6px;padding:4px}
+
+#cairn-ade-stacks .m2-version{display:block;font-size:11px;opacity:.75;white-space:nowrap;padding:4px 12px;font-weight:normal}

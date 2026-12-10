@@ -3523,7 +3523,13 @@ def cmd_atlas(args: list[str]) -> None:
           "(Ctrl+Shift+R); an open Galaxy view refreshes on its own within ~25s.")
 
 
+def cmd_peer(args: list[str]) -> None:
+    from cairn.peer import main as peer_main
+    raise SystemExit(peer_main(args))
+
+
 COMMANDS = {
+    "peer":      cmd_peer,
     "account":   cmd_account,
     "setup":     cmd_setup,
     "hello":     cmd_hello,
@@ -3622,6 +3628,7 @@ def main():
         print("  capture [on|off]   pause/resume capture · per-chat mute: set CAIRN_CAPTURE=0")
         print("  doc                card catalog: register an important document for retrieval")
         print("  codex-hook install|uninstall|status  live capture from OpenAI Codex (wraps its notify hook)")
+        print("  peer wait|ring-codex  standalone native-chat doorbells (see QUICKSTART section 6f)")
         print("  dashboard          real-time force graph + live feed (localhost:7331)")
         sys.exit(0)
 

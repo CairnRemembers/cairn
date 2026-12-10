@@ -631,6 +631,12 @@ def register_garden(app, vault, current_session_fn) -> None:
     placeholder = '__CAIRN_WORKSPACE_GARDEN_ORIGIN_JSON__'
     assert GARDEN_HTML.count(placeholder) == 1
     garden_html = GARDEN_HTML.replace(placeholder, json.dumps(garden_origin))
+    from cairn import __version__
+    from html import escape
+    version_marker = '__CAIRN_VERSION_TEXT__'
+    assert garden_html.count(version_marker) == 1
+    version = 'dev' if __version__ == '0.0.0+source' else 'v' + __version__
+    garden_html = garden_html.replace(version_marker, escape(version, quote=True))
     from cairn.dashboard import register_restart
     register_restart(app, workspace_adapter)
 
@@ -3323,6 +3329,7 @@ GARDEN_HTML = r"""<!DOCTYPE html>
   .logo-mark { width: 34px; height: 34px; opacity: .96; }
   .logo-word { height: 32px; width: auto; opacity: .96; margin-left: -3px; }
   .gardenlbl { font-family: ui-monospace,'SF Mono',Menlo,Consolas,monospace; font-size: 13px; letter-spacing: .22em; color: var(--moss); margin-left: 4px; }
+  .cairn-version { display:block; font-size:11px; line-height:1.2; letter-spacing:0; opacity:.75; white-space:nowrap; font-weight:normal; }
   /* theme logo swap — default-hide via STYLESHEET (light=ink, dusk=bone), never inline */
   .boneOnly { display: none; }
   .inkOnly  { display: inline-block; }
@@ -4017,7 +4024,7 @@ GARDEN_HTML = r"""<!DOCTYPE html>
   <img class="logo-mark inkOnly"  src="/assets/mark-ink.png"  alt="">
   <img class="logo-word boneOnly" src="/assets/wordmark.png"     alt="Cairn">
   <img class="logo-word inkOnly"  src="/assets/wordmark-ink.png" alt="Cairn">
-  <span class="gardenlbl">Remembers</span>
+  <span class="gardenlbl">Remembers<small class="cairn-version" aria-label="Running Cairn version">__CAIRN_VERSION_TEXT__</small></span>
   <span class="sub">what your memory is holding</span>
   <span class="spacer"></span>
   <button class="hbtn" id="tour-btn" onclick="tourStart(0)" title="the walkthrough — how to move around">?</button>

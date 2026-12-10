@@ -4,6 +4,20 @@ All notable changes to Cairn Remembers (`cairn-remembers` on PyPI). Versions fol
 [Semantic Versioning](https://semver.org/). Each version is licensed under the
 Business Source License 1.1 — see [LICENSE](LICENSE).
 
+## [0.4.4] — 2026-12-09
+
+### Added
+- Standalone `cairn peer wait` and `cairn peer ring-codex`: exact addressed-note
+  filtering, explicit replay cursors and native queue delivery, separate from
+  Workspace routing. The five-step guide replaces scheduled model checks.
+- Garden and Workspace show the running Cairn package version (or `dev` for
+  a source checkout without installed package metadata).
+
+### Fixed
+- Gemini's unsaved default artwork is now the golden `spark`, matching the
+  three-stone brand palette. Saved teammate appearances, colors, room overrides
+  and historical snapshots are preserved; the owner's `kin` rock is unchanged.
+
 ## [0.4.3] — 2026-12-08
 
 ### Fixed
