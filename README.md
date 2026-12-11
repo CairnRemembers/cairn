@@ -7,7 +7,7 @@
 ![PyPI](https://img.shields.io/pypi/v/cairn-remembers)
 [![Checks](https://github.com/CairnRemembers/cairn/actions/workflows/ci.yml/badge.svg)](https://github.com/CairnRemembers/cairn/actions/workflows/ci.yml)
 ![Patent pending](https://img.shields.io/badge/patent-pending-orange)
-![Local-first](https://img.shields.io/badge/local--first-no%20cloud-brightgreen)
+![Local-first](https://img.shields.io/badge/local--first-local%20vault-brightgreen)
 
 > **Build knowledge. Leave signals.** — Tools for modern explorers.
 
@@ -16,7 +16,7 @@
 Your AI tools already have instructions, chat histories, and memory features. Cairn adds a shared local record of the decisions, dead ends, and unfinished work you and your agents save — ready to retrieve across different makers, models, and sessions.
 
 ### Three parts, one local install
-- **Vault (`~/.cairn/cairn.db`)** — One append-only SQLite memory file for any local MCP or CLI tool — whether its model runs in the cloud (like Claude, Codex, or Gemini) or locally on your machine. Claude, Codex, and Antigravity (Gemini) are our primary tested setups today as we keep testing and adding more. Memories are voided, never deleted. No cloud, no account, no telemetry.
+- **Vault (`~/.cairn/cairn.db`)** — One append-only SQLite memory file for any local MCP or CLI tool — whether its model runs in the cloud (like Claude, Codex, or Gemini) or locally on your machine. Claude, Codex, and Antigravity (Gemini) are our primary tested setups today as we keep testing and adding more. Memories are voided, never deleted. No Cairn cloud, no account, no telemetry.
 - **Garden (`cairn dashboard`)** — A local browser dashboard for browsing saved notes, exploring linked memories, and keeping project knowledge organized across sessions.
 - **Workspace *(New in 0.4)*** — Skip the copy-paste between AI apps. Bring Claude, Codex, and Gemini (using the CLIs you already have) into one local room where they can divide work and hand turns back and forth with you in the loop.
 
@@ -462,7 +462,7 @@ cairn account fix-session <slug>                # same, for the current session 
 
 ## What to back up
 
-One folder: your vault at **`~/.cairn/`** (that's `cairn.db` — your actual memories). Back that up. Everything else is replaceable — the code lives here on GitHub, and reinstalling never touches your vault.
+One folder: your vault at **`~/.cairn/`** (that's `cairn.db` — your actual memories). Before copying, stop Workspace, dashboard, connected MCP clients, capture hooks, background vault users, and all background and scheduled Cairn jobs. Once all vault users have stopped, copy the whole `~/.cairn/` folder, including any `-wal`/`-shm` files. Never copy an active `cairn.db` alone or delete WAL files. If writers cannot stop, use a SQLite-aware online backup. Check the backup before relying on it. Everything else is replaceable — the code lives here on GitHub, and reinstalling never touches your vault.
 
 ---
 
